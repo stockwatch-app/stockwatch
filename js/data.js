@@ -571,7 +571,7 @@ async function aiSalesRead() {
   };
   o.innerHTML =
     banner(down) +
-    '<p class="mut">Match each row to a product and fix anything wrong. Rows set to Skip are ignored. Nothing is saved until you click Record.</p>' +
+    '<p class="mut">Match each row to a product and fix anything wrong. AI can misread names, quantities, prices and dates, so check each row. Rows set to Skip are ignored. Nothing is saved until you click Record.</p>' +
     rows
       .map(function (x) {
         var nm = String(x.name).toLowerCase(),

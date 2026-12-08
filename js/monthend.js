@@ -71,7 +71,8 @@ function monthTab() {
     (MREP.status === "ready"
       ? '<button data-a="mcsv">Download for your accountant (CSV)</button>'
       : "") +
-    "</div>";
+    "</div>" +
+    '<p class="mut" style="font-size:13px;margin:6px 0 10px">Estimates from what was entered in Stockwatch, for managing your business. Not accounting or tax advice: have your accountant check anything you file.</p>';
   if (MREP.status === "loading") return h + '<p class="mut">Working out the month…</p>';
   if (MREP.status === "missing")
     return (

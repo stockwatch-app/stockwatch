@@ -160,7 +160,11 @@ var HELP = [
       ],
       [
         "What does Estimated next to an expiry date mean?",
-        "The invoice didn't print a date, so Stockwatch suggests one from how long that product usually lasts. Change or clear it before importing.",
+        "The invoice didn't print a date, so Stockwatch suggests one from how long that product usually lasts. Change or clear it before importing. It's a reminder only: always go by the label and your local food-safety rules.",
+      ],
+      [
+        "Can I rely on Stockwatch for food safety?",
+        "No. Expiry dates and alerts are reminders to help you use stock first and waste less. They don't replace the manufacturer's label, your health department's rules or your own checks. Never serve food based only on a date in Stockwatch.",
       ],
       [
         "My supplier sells by the case but I use by the bottle.",
@@ -281,7 +285,7 @@ function V_help() {
       );
     }).join("") +
     feedbackCard() +
-    '<p class="mut" style="margin-top:14px"><a href="privacy.html" target="_blank" rel="noopener">Privacy: what Stockwatch stores and who can see it</a></p>'
+    '<p class="mut" style="margin-top:14px"><a href="privacy.html" target="_blank" rel="noopener">Privacy: what Stockwatch stores and who can see it</a> · <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a></p>'
   );
 }
 

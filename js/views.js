@@ -63,6 +63,44 @@ function stat(v, l, c) {
     "</div></div>"
   );
 }
+// "Waste saved": the last 30 days against the 30 before, plus verified savings from decisions (owners).
+// Only measured numbers: no projections and no CO2 figure, so nothing here overstates the impact.
+function wasteCard() {
+  var w = FIN.wasteTrend(M, P, Date.now()),
+    ver = 0;
+  if (can("money"))
+    DEC.forEach(function (d) {
+      var o = FIN.outcome(d, M, Date.now());
+      if (o.state === "verified") ver += o.total;
+    });
+  var h = '<div class="card" id="wastecard" style="margin-top:14px;border-left:4px solid var(--sage)">',
+    sub = "";
+  if (!w.ready)
+    return (
+      h +
+      '<span class="mut">WASTE SAVED</span><div><b>Your comparison starts after 30 days of tracking.</b></div><div class="mut">Then this shows how much less you threw away than the month before.</div></div>'
+    );
+  var big =
+    w.less > 0
+      ? money(w.less) + " less waste"
+      : w.less < 0
+        ? money(-w.less) + " more waste"
+        : "Same as the month before";
+  sub = "Thrown away: " + money(w.cur.value) + " in the last 30 days, " + money(w.prev.value) + " in the 30 before.";
+  if (w.lessLb > 0)
+    sub += " " + num(w.lessLb) + " lb less food in the trash (products counted by weight).";
+  if (ver > 0) sub += " Verified savings from actions you took: " + money(ver) + ".";
+  return (
+    h +
+    '<span class="mut">WASTE SAVED, LAST 30 DAYS VS THE 30 BEFORE</span><div style="font-size:24px;font-weight:700;color:' +
+    (w.less > 0 ? "var(--sage2)" : w.less < 0 ? "var(--red)" : "inherit") +
+    '">' +
+    esc(big) +
+    '</div><div class="mut">' +
+    esc(sub) +
+    "</div></div>"
+  );
+}
 function V_today() {
   var urgent = B.filter(function (b) {
       return dl(b.exp) <= 3;
@@ -217,7 +255,8 @@ function V_today() {
           wv ? "var(--gold)" : "",
         ) + stat(money(sv), "Stock on hand")
       : "") +
-    "</div>";
+    "</div>" +
+    (can("costs") ? wasteCard() : "");
   var expVal = expd.reduce(function (a, b) {
     return a + b.qty * b.cost;
   }, 0);

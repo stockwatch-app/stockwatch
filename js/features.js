@@ -961,7 +961,7 @@ function V_more() {
     teamCard() +
     squareCard() +
     installCard() +
-    '<div class="card"><b>Help &amp; feedback</b><p class="mut" style="margin:2px 0 8px">How-to answers for every feature, and a way to tell us what to fix.</p><div class="row"><button data-a="go" data-id="help">Open Help</button><a href="privacy.html" target="_blank" rel="noopener" class="mut" style="align-self:center">Privacy</a></div></div>' +
+    '<div class="card"><b>Help &amp; feedback</b><p class="mut" style="margin:2px 0 8px">How-to answers for every feature, and a way to tell us what to fix.</p><div class="row"><button data-a="go" data-id="help">Open Help</button><a href="privacy.html" target="_blank" rel="noopener" class="mut" style="align-self:center">Privacy</a><a href="terms.html" target="_blank" rel="noopener" class="mut" style="align-self:center">Terms</a></div></div>' +
     '<p class="mut">Stockwatch version ' +
     esc(appVersion()) +
     "</p>"

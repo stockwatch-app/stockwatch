@@ -449,6 +449,38 @@ var FIN = {
       return { name: x.name, qty: x.qty, price: x.cost, date: "", time: "" };
     });
   },
+  // Waste in the last 30 days against the 30 days before. Dollars from what was thrown away; weight only
+  // from products counted in lb, oz, kg or g (other units can't be turned into weight honestly).
+  // ready is false until there are 30 days of history, so a brand-new account isn't shown a fake "saving".
+  wasteTrend: function (M, P, now) {
+    var day = 864e5,
+      c0 = now - 30 * day,
+      p0 = now - 60 * day,
+      toLb = { lb: 1, oz: 1 / 16, kg: 2.20462, g: 0.00220462 },
+      unit = {},
+      first = now;
+    P.forEach(function (p) {
+      unit[p.id] = p.unit;
+    });
+    var cur = { value: 0, lb: 0 },
+      prev = { value: 0, lb: 0 };
+    M.forEach(function (m) {
+      var t = new Date(m.created_at).getTime();
+      if (t < first) first = t;
+      if (m.type !== "wasted" || t > now || t <= p0) return;
+      var s = t > c0 ? cur : prev,
+        k = toLb[unit[m.product_id]];
+      s.value += +m.value || 0;
+      if (k) s.lb += (+m.qty || 0) * k;
+    });
+    return {
+      ready: first <= c0,
+      cur: { value: FIN.r2(cur.value), lb: FIN.r2(cur.lb) },
+      prev: { value: FIN.r2(prev.value), lb: FIN.r2(prev.lb) },
+      less: FIN.r2(prev.value - cur.value),
+      lessLb: FIN.r2(prev.lb - cur.lb),
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),
