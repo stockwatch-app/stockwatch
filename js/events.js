@@ -80,7 +80,9 @@ $("view").addEventListener("submit", async function (e) {
     o[k] = v;
   });
   try {
-    if (e.target.id === "fctform") {
+    if (e.target.id === "laborform") {
+      await saveLabor($("laboramt").value);
+    } else if (e.target.id === "fctform") {
       await saveTarget($("fct").value);
     } else if (e.target.id === "rf") {
       // A product already stocked keeps its own price, category and minimum (change those with Edit).
@@ -476,6 +478,8 @@ $("view").onclick = async function (e) {
       await aiTest();
     } else if (a === "altest") {
       await alertTest();
+    } else if (a === "laborclr") {
+      await clearLabor();
     } else if (a === "altestm") {
       await alertTest(true);
     } else if (a === "itab") {

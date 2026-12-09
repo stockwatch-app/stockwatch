@@ -5102,6 +5102,41 @@ var FIN = {
       basket: bN >= 3 && bOld > 0 ? { pct: Math.round(((bNew - bOld) / bOld) * 1000) / 10, monthly: r2(bNew - bOld), products: bN } : null,
     };
   },
+  // Prime cost for a month = food used + labor. rows: that month's labor_days. A 'manual' total (from
+  // payroll) replaces Square's daily timecard totals. Returns null when there's no labor for the month.
+  primeCost: function (rows, revenue, foodUsed) {
+    rows = rows || [];
+    var r2 = FIN.r2,
+      manual = rows.find(function (x) {
+        return x.source === "manual";
+      }),
+      sq = rows.filter(function (x) {
+        return x.source === "square";
+      }),
+      add = function (k) {
+        return sq.reduce(function (a, x) {
+          return a + (+x[k] || 0);
+        }, 0);
+      };
+    if (!manual && !sq.length) return null;
+    var labor = manual ? +manual.cost : add("cost"),
+      food = +foodUsed || 0,
+      rev = +revenue || 0,
+      pct = function (n) {
+        return rev > 0 ? Math.round((n / rev) * 1000) / 10 : null;
+      };
+    return {
+      source: manual ? "manual" : "square",
+      labor: r2(labor),
+      food: r2(food),
+      prime: r2(food + labor),
+      hours: manual ? null : r2(add("hours")),
+      noRateHours: manual ? 0 : r2(add("no_rate_hours")),
+      pct: pct(food + labor),
+      laborPct: pct(labor),
+      foodPct: pct(food),
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),
@@ -8403,6 +8438,7 @@ $("view").addEventListener("click", async function (e) {
 /* Stockwatch: Decisions → Month end. Opening stock + purchases − closing stock = food used,
    per month, with a CSV for the accountant. The numbers come from sw_month_report (month-end.sql). */
 
+var LABOR = null; // the chosen month's labor rows and Square note, or false before labor.sql
 var MREP = null; // { biz, month: "YYYY-MM-01", status: "loading"|"ready"|"missing"|"error", data, error }
 
 function monthStart(d) {
@@ -8433,9 +8469,19 @@ function monthChoices() {
 async function loadMonth(m) {
   var id = biz.id;
   MREP = { biz: id, month: m, status: "loading" };
+  LABOR = null;
   render();
-  var r = await sb.rpc("sw_month_report", { b: id, month_start: m });
+  var end = new Date(m + "T12:00:00");
+  end.setMonth(end.getMonth() + 1);
+  var both = await Promise.all([
+      sb.rpc("sw_month_report", { b: id, month_start: m }),
+      sb.from("labor_days").select("*").eq("business_id", id).gte("day", m).lt("day", end.toISOString().slice(0, 7) + "-01"),
+      sb.rpc("sw_labor_note", { b: id }),
+    ]),
+    r = both[0];
   if (!biz || biz.id !== id || !MREP || MREP.month !== m) return;
+  // Labor: false = labor.sql hasn't been run yet.
+  LABOR = both[1].error ? false : { rows: both[1].data || [], note: both[2].error ? {} : both[2].data || {} };
   MREP = r.error
     ? {
         biz: id,
@@ -8528,6 +8574,7 @@ function monthTab() {
     " = " +
     money(r.food_used) +
     ". Past stock values are rebuilt from your history; a count at month end makes them exact.</div></div>";
+  h += primeCard(r);
   var notes = [];
   if (+r.waste || +r.waste_prev)
     notes.push(
@@ -8596,6 +8643,85 @@ function monthTab() {
   return h;
 }
 
+/* ---------- Prime cost: food + labor ---------- */
+function primeCard(r) {
+  var h = '<div class="card" id="prime" style="margin-top:12px"><b>Prime cost</b> <span class="mut">food + labor</span>';
+  if (LABOR === false)
+    return h + '<p class="mut" style="margin:6px 0 0">Run labor.sql in Supabase to add labor and see your prime cost, the number most restaurants manage to.</p></div>';
+  if (!LABOR) return h + '<p class="mut" style="margin:6px 0 0">Loading…</p></div>';
+  var pc = FIN.primeCost(LABOR.rows, r.revenue, r.food_used),
+    note = LABOR.note || {},
+    manual = (LABOR.rows || []).some(function (x) {
+      return x.source === "manual";
+    });
+  if (pc) {
+    var tone = pc.pct == null ? "" : pc.pct > 65 ? "r" : pc.pct > 60 ? "g" : "ok";
+    h +=
+      '<div class="row" style="gap:12px;align-items:baseline;margin:8px 0 4px"><span class="mbig num">' +
+      money(pc.prime) +
+      "</span>" +
+      (pc.pct != null ? '<span class="tag ' + (tone === "ok" ? "" : tone) + '">' + pc.pct + "% of sales</span>" : "") +
+      "</div>" +
+      '<div class="mut">Food ' +
+      money(pc.food) +
+      (pc.foodPct != null ? " (" + pc.foodPct + "%)" : "") +
+      " + labor " +
+      money(pc.labor) +
+      (pc.laborPct != null ? " (" + pc.laborPct + "%)" : "") +
+      ". " +
+      (pc.source === "manual"
+        ? "Labor is the total you entered from payroll."
+        : "Labor is from Square timecards: " + num(pc.hours) + " hours at each timecard's pay rate. Salaries, overtime premiums and payroll taxes aren't included.") +
+      "</div>" +
+      (pc.noRateHours > 0
+        ? '<p class="mut" style="margin:6px 0 0"><b>' +
+          num(pc.noRateHours) +
+          " hours had no pay rate in Square</b> and count as $0. Add pay rates to jobs in Square, or enter this month's labor from payroll below.</p>"
+        : "") +
+      (pc.pct != null
+        ? '<p class="takeaway" style="margin:8px 0 0">' +
+          (pc.pct > 65
+            ? "Above 65% of sales. Most restaurants aim for about 60% or less; " + (pc.laborPct > pc.foodPct ? "labor" : "food") + " is the bigger share, so start there."
+            : pc.pct > 60
+              ? "In the common 60–65% range. Getting under 60% is a typical goal."
+              : "Under 60% of sales: a healthy prime cost for most restaurants.") +
+          "</p>"
+        : "");
+  } else
+    h +=
+      '<p class="mut" style="margin:6px 0 0">' +
+      (note.error === "reconnect"
+        ? "Reconnect Square (More → Square: Disconnect, then Connect) so Stockwatch can read timecards, or enter this month's labor below."
+        : note.square
+          ? "No Square timecards for this month yet. They arrive with the hourly sync, or enter the month's labor below."
+          : "Enter this month's labor from payroll (wages plus payroll taxes) to see prime cost. Connected to Square? Timecards come in automatically.") +
+      "</p>";
+  if (pc && note.error === "reconnect" && pc.source !== "manual")
+    h += '<p class="mut" style="margin:6px 0 0">Square timecards stopped coming in: reconnect Square to keep them current.</p>';
+  h +=
+    '<form class="row" id="laborform" style="margin-top:10px"><label style="margin:0">Labor this month from payroll <input id="laboramt" type="number" min="0" step="0.01" inputmode="decimal" style="width:140px" value="' +
+    (manual ? pc.labor : "") +
+    '" placeholder="$ wages + taxes"></label><button type="submit" style="align-self:flex-end">Save</button>' +
+    (manual ? '<button type="button" data-a="laborclr" style="align-self:flex-end">' + (note.square ? "Use Square instead" : "Remove") + "</button>" : "") +
+    "</form></div>";
+  return h;
+}
+async function saveLabor(v) {
+  var amt = Math.round(+v * 100) / 100;
+  if (!(amt >= 0) || v === "") return toast("Enter the month's labor in dollars.");
+  var r = await sb
+    .from("labor_days")
+    .upsert({ business_id: biz.id, day: MREP.month, source: "manual", cost: amt, hours: 0, no_rate_hours: 0, updated_at: new Date().toISOString() });
+  if (r.error) return toast("Could not save: " + r.error.message);
+  toast("Labor saved");
+  await loadMonth(MREP.month);
+}
+async function clearLabor() {
+  var r = await sb.from("labor_days").delete().eq("business_id", biz.id).eq("day", MREP.month).eq("source", "manual");
+  if (r.error) return toast("Could not remove: " + r.error.message);
+  await loadMonth(MREP.month);
+}
+
 // CSV for the accountant: a summary block, then one row per product.
 function monthCsv(r) {
   var q = function (s) {
@@ -8618,9 +8744,18 @@ function monthCsv(r) {
       "Food cost %," + (r.food_cost_pct != null ? r.food_cost_pct : ""),
       "Waste," + m2(r.waste),
       "Missing in counts," + m2(r.count_shortfall),
+    ];
+  var pc = LABOR ? FIN.primeCost(LABOR.rows, r.revenue, r.food_used) : null;
+  if (pc)
+    lines.push(
+      "Labor (" + (pc.source === "manual" ? "entered from payroll" : "Square timecards") + ")," + m2(pc.labor),
+      "Prime cost (food + labor)," + m2(pc.prime),
+      "Prime cost %," + (pc.pct != null ? pc.pct : ""),
+    );
+  lines.push(
       "",
       "Product,Unit,Opening qty,Opening value,Bought qty,Bought value,Used/sold qty,Wasted qty,Count adjustment qty,Closing qty,Closing value",
-    ];
+  );
   (r.products || []).forEach(function (p) {
     lines.push(
       [
@@ -10435,7 +10570,9 @@ $("view").addEventListener("submit", async function (e) {
     o[k] = v;
   });
   try {
-    if (e.target.id === "fctform") {
+    if (e.target.id === "laborform") {
+      await saveLabor($("laboramt").value);
+    } else if (e.target.id === "fctform") {
       await saveTarget($("fct").value);
     } else if (e.target.id === "rf") {
       // A product already stocked keeps its own price, category and minimum (change those with Edit).
@@ -10831,6 +10968,8 @@ $("view").onclick = async function (e) {
       await aiTest();
     } else if (a === "altest") {
       await alertTest();
+    } else if (a === "laborclr") {
+      await clearLabor();
     } else if (a === "altestm") {
       await alertTest(true);
     } else if (a === "itab") {

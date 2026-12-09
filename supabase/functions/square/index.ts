@@ -4,6 +4,7 @@
 //   POST {action:"sync", business_id}         owner taps "Sync now"
 //   POST {action:"sync"} + x-digest-secret    the hourly cron job syncs every connected location
 //   POST {action:"disconnect", business_id}   handled in SQL (sw_square_disconnect); kept here for revoking later
+// Each sync also brings in labor (hours and pay per day from Square timecards) when labor.sql has been run.
 // Secrets: SQUARE_APP_ID, SQUARE_APP_SECRET, SQUARE_ENV ("sandbox" or "production"), DIGEST_SECRET
 // Optional: APP_URL, SQUARE_VERSION. "Verify JWT" must be OFF (Square's redirect carries no Supabase token).
 // In the Square Developer Dashboard, set the OAuth Redirect URL to: <SUPABASE_URL>/functions/v1/square
@@ -13,6 +14,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const APP_URL = Deno.env.get("APP_URL") || "https://stockwatch-app.github.io/stockwatch/";
 const ENV = (Deno.env.get("SQUARE_ENV") || "sandbox") === "production" ? "production" : "sandbox";
 const VERSION = Deno.env.get("SQUARE_VERSION") || "2025-01-23";
+const LABOR_VERSION = "2025-05-21"; // timecards (which replaced shifts) need this version or later
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -27,7 +29,7 @@ export function squareBase(env: string): string {
   return env === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
 }
 export function authorizeUrl(appId: string, env: string, state: string): string {
-  const scopes = ["ORDERS_READ", "ITEMS_READ", "MERCHANT_PROFILE_READ"].join("+");
+  const scopes = ["ORDERS_READ", "ITEMS_READ", "MERCHANT_PROFILE_READ", "TIMECARDS_READ"].join("+");
   return `${squareBase(env)}/oauth2/authorize?client_id=${encodeURIComponent(appId)}&scope=${scopes}&session=false&state=${encodeURIComponent(state)}`;
 }
 // Same name rules as the app: case and extra spaces don't matter.
@@ -78,6 +80,32 @@ export function resolveName(
     if (p) return { product_id: p.id, menu_item_id: null, ignore: false, auto: true };
   }
   return null;
+}
+// Square timecards -> hours and pay per day. A timecard counts on the day it started (Square gives local
+// times). Unpaid breaks are taken off; a timecard with no hourly rate counts its hours as no_rate_hours.
+// Open timecards (still clocked in) wait for the next sync. Overtime premiums and salaries aren't included.
+export type LaborDay = { day: string; hours: number; cost: number; no_rate_hours: number };
+export function laborFromTimecards(cards: any[]): LaborDay[] {
+  const by: Record<string, LaborDay> = {};
+  for (const c of cards || []) {
+    if (!c || !c.start_at || !c.end_at || c.status === "OPEN") continue;
+    const ms = Date.parse(c.end_at) - Date.parse(c.start_at);
+    if (!(ms > 0)) continue;
+    let off = 0;
+    for (const b of c.breaks || [])
+      if (b && b.is_paid === false && b.start_at && b.end_at) off += Math.max(0, Date.parse(b.end_at) - Date.parse(b.start_at));
+    const hours = Math.max(0, ms - off) / 36e5;
+    const rate = dollars(c.wage && c.wage.hourly_rate);
+    const day = String(c.start_at).slice(0, 10);
+    const d = by[day] || (by[day] = { day, hours: 0, cost: 0, no_rate_hours: 0 });
+    d.hours += hours;
+    if (rate > 0) d.cost += hours * rate;
+    else d.no_rate_hours += hours;
+  }
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  return Object.values(by)
+    .map((d) => ({ day: d.day, hours: r2(d.hours), cost: r2(d.cost), no_rate_hours: r2(d.no_rate_hours) }))
+    .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 // --- square logic end ---
 
@@ -195,8 +223,50 @@ async function syncOne(db: ReturnType<typeof admin>, c: any) {
       else if (r.data === "duplicate") res.duplicates++;
     }
   }
+  await syncLabor(db, c, token, locations);
   await db.from("square_connections").update({ last_sync_at: syncStarted, last_error: null }).eq("business_id", c.business_id);
   return res;
+}
+
+// Labor from Square timecards: the last 14 days each sync (timecards get corrected after the fact),
+// 62 days the first time. A labor problem is noted for the owner and never stops sales from syncing.
+async function syncLabor(db: ReturnType<typeof admin>, c: any, token: string, locations: string[]) {
+  const have = await db.from("labor_days").select("day").eq("business_id", c.business_id).eq("source", "square").limit(1);
+  if (have.error) return; // labor.sql hasn't been run yet
+  const from = new Date(Date.now() - (have.data && have.data.length ? 14 : 62) * 864e5);
+  from.setUTCHours(0, 0, 0, 0);
+  const fromDay = from.toISOString().slice(0, 10);
+  const cards: any[] = [];
+  try {
+    let cursor: string | undefined;
+    for (let page = 0; page < 25; page++) {
+      const r = await squareFetch("/v2/labor/timecards/search", token, {
+        method: "POST",
+        headers: { "Square-Version": LABOR_VERSION },
+        body: JSON.stringify({ limit: 200, cursor, query: { filter: { location_ids: locations.slice(0, 10), start: { start_at: from.toISOString() } } } }),
+      });
+      cards.push(...(r.timecards || []));
+      cursor = r.cursor;
+      if (!cursor) break;
+    }
+  } catch (e) {
+    const msg = String((e as Error).message || e);
+    await db
+      .from("square_connections")
+      .update({ labor_error: /Square 40[13]|scope|permission|unauthori/i.test(msg) ? "reconnect" : msg.slice(0, 200) })
+      .eq("business_id", c.business_id);
+    return;
+  }
+  const rows = laborFromTimecards(cards)
+    .filter((d) => d.day >= fromDay)
+    .map((d) => ({ ...d, business_id: c.business_id, source: "square", updated_at: new Date().toISOString() }));
+  const del = await db.from("labor_days").delete().eq("business_id", c.business_id).eq("source", "square").gte("day", fromDay);
+  if (del.error) throw new Error(del.error.message);
+  if (rows.length) {
+    const ins = await db.from("labor_days").insert(rows);
+    if (ins.error) throw new Error(ins.error.message);
+  }
+  await db.from("square_connections").update({ labor_error: null }).eq("business_id", c.business_id);
 }
 
 Deno.serve(async (req) => {

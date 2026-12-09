@@ -778,6 +778,41 @@ var FIN = {
       basket: bN >= 3 && bOld > 0 ? { pct: Math.round(((bNew - bOld) / bOld) * 1000) / 10, monthly: r2(bNew - bOld), products: bN } : null,
     };
   },
+  // Prime cost for a month = food used + labor. rows: that month's labor_days. A 'manual' total (from
+  // payroll) replaces Square's daily timecard totals. Returns null when there's no labor for the month.
+  primeCost: function (rows, revenue, foodUsed) {
+    rows = rows || [];
+    var r2 = FIN.r2,
+      manual = rows.find(function (x) {
+        return x.source === "manual";
+      }),
+      sq = rows.filter(function (x) {
+        return x.source === "square";
+      }),
+      add = function (k) {
+        return sq.reduce(function (a, x) {
+          return a + (+x[k] || 0);
+        }, 0);
+      };
+    if (!manual && !sq.length) return null;
+    var labor = manual ? +manual.cost : add("cost"),
+      food = +foodUsed || 0,
+      rev = +revenue || 0,
+      pct = function (n) {
+        return rev > 0 ? Math.round((n / rev) * 1000) / 10 : null;
+      };
+    return {
+      source: manual ? "manual" : "square",
+      labor: r2(labor),
+      food: r2(food),
+      prime: r2(food + labor),
+      hours: manual ? null : r2(add("hours")),
+      noRateHours: manual ? 0 : r2(add("no_rate_hours")),
+      pct: pct(food + labor),
+      laborPct: pct(labor),
+      foodPct: pct(food),
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),
