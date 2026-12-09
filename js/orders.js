@@ -161,11 +161,12 @@ function creditText(po) {
 }
 
 /* ---------- creating ---------- */
-async function createPO(supplierKey) {
+// quiet: used by createAllPOs - no page change or toast; returns the order, or throws on an error.
+async function createPO(supplierKey, quiet) {
   var list = recs().filter(function (r) {
     return supplierKey === "none" ? !r.s : r.s && r.s.id === supplierKey;
   });
-  if (!list.length) return toast("Nothing to order from this supplier right now.");
+  if (!list.length) return quiet ? null : toast("Nothing to order from this supplier right now.");
   var s = list[0].s,
     r = await sb
       .from("purchase_orders")
@@ -177,12 +178,13 @@ async function createPO(supplierKey) {
       })
       .select("*")
       .single();
-  if (r.error)
-    return toast(
-      /purchase_orders/.test(r.error.message)
-        ? "Run the purchase orders SQL in Supabase first."
-        : r.error.message,
-    );
+  if (r.error) {
+    var em = /purchase_orders/.test(r.error.message)
+      ? "Run the purchase orders SQL in Supabase first."
+      : r.error.message;
+    if (quiet) throw new Error(em);
+    return toast(em);
+  }
   var lines = list.map(function (x) {
       return {
         po_id: r.data.id,
@@ -195,11 +197,62 @@ async function createPO(supplierKey) {
       };
     }),
     rl = await sb.from("purchase_order_lines").insert(lines).select("*");
-  if (rl.error) return toast(rl.error.message);
+  if (rl.error) {
+    if (quiet) throw new Error(rl.error.message);
+    return toast(rl.error.message);
+  }
   r.data.lines = rl.data;
   POS = [r.data].concat(POS || []);
+  if (quiet) return r.data;
   openPO(r.data.id);
   toast("Draft " + poLabel(r.data) + " created. Check it, then send it.");
+}
+// Suppliers in the reorder list, by supplier id ("none" = no supplier set), without an unsent draft.
+function poToCreate() {
+  var keys = [],
+    skipped = 0;
+  recs().forEach(function (r) {
+    var k = r.s ? r.s.id : "none";
+    if (keys.indexOf(k) < 0) keys.push(k);
+  });
+  keys = keys.filter(function (k) {
+    var has = (POS || []).some(function (p) {
+      return p.status === "draft" && (k === "none" ? !p.supplier_id : p.supplier_id === k);
+    });
+    if (has) skipped++;
+    return !has;
+  });
+  return { keys: keys, skipped: skipped };
+}
+// One tap: a draft order for every supplier with something to reorder. Nothing is sent; each draft
+// is checked and sent from Open purchase orders.
+async function createAllPOs() {
+  var t = poToCreate();
+  if (!t.keys.length)
+    return toast(t.skipped ? "Every supplier already has a draft order. Open it below to send it." : "Nothing needs ordering right now.");
+  if (!confirm("Create " + t.keys.length + " draft purchase order" + (t.keys.length === 1 ? "" : "s") + "? Nothing is sent until you send each one."))
+    return;
+  var made = [],
+    failed = [];
+  for (var k of t.keys) {
+    try {
+      var po = await createPO(k, true);
+      if (po) made.push(po);
+    } catch (err) {
+      failed.push(err.message);
+    }
+  }
+  render();
+  var total = made.reduce(function (a, p) {
+    return a + poTotal(p);
+  }, 0);
+  toast(
+    (made.length
+      ? "Created " + made.length + " draft order" + (made.length === 1 ? "" : "s") + " (about " + money(total) + "). Check and send each one below."
+      : "No orders created.") +
+      (t.skipped ? " Skipped " + t.skipped + " with a draft already." : "") +
+      (failed.length ? " " + failed.length + " failed: " + failed[0] : ""),
+  );
 }
 function openPO(id, mode) {
   PO_ID = id;
@@ -615,6 +668,7 @@ $("view").addEventListener("click", async function (e) {
     po = poById(PO_ID);
   if (a === "open") return openPO(t.dataset.id);
   if (a === "create") return createPO(t.dataset.id);
+  if (a === "createAll") return createAllPOs();
   if (a === "back") return openPO(PO_ID);
   if (a === "receive") return openPO(PO_ID, "receive");
   if (a === "copy" || a === "copyCredit") {

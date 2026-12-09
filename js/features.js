@@ -783,8 +783,19 @@ function V_suppliers() {
     var k = r.s ? r.s.id : "none";
     (g[k] = g[k] || []).push(r);
   });
+  var nSup = Object.keys(g).length,
+    allTot = rc.reduce(function (a, r) {
+      return a + r.cost;
+    }, 0);
   var h =
-    '<div class="row sp" style="margin-bottom:14px"><h2 style="margin:0">Suppliers</h2><button class="pri" data-a="sadd">Add supplier</button></div><h3 style="margin-top:0">What to order</h3>';
+    '<div class="row sp" style="margin-bottom:14px"><h2 style="margin:0">Suppliers</h2><button class="pri" data-a="sadd">Add supplier</button></div><h3 style="margin-top:0">What to order</h3>' +
+    (POS !== false && nSup > 1
+      ? '<div class="card row sp" id="poall" style="margin-bottom:12px"><span><b>Order from everyone at once</b><br><span class="mut">' +
+        nSup +
+        " suppliers · about " +
+        money(allTot) +
+        '. Creates a draft for each; nothing is sent until you send it.</span></span><button class="pri" data-po="createAll">Create all purchase orders</button></div>'
+      : "");
   h +=
     Object.keys(g)
       .map(function (k) {

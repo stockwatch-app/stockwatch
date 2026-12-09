@@ -230,3 +230,42 @@ test("managers and owners create and read orders; staff and outsiders can't", as
     /check constraint/,
   );
 });
+
+// ---------- Create all purchase orders ----------
+test("Create all makes one draft per supplier with items to reorder, and skips ones already drafted", async () => {
+  const { a, w } = await app();
+  const groups = new Set(w.recs().map((r) => (r.s ? r.s.id : "none")));
+  assert.ok(groups.size >= 2, "the sample café reorders from at least two suppliers");
+  let id = 0;
+  const base = a.fake;
+  base.setHandler((t, ops) => {
+    const ins = ops.find((o) => o.op === "insert");
+    if (t === "purchase_orders" && ins)
+      return { error: null, data: Object.assign({ id: "po" + ++id, number: 100 + id, status: "draft", lines: [] }, ins.args[0]) };
+    if (t === "purchase_order_lines" && ins)
+      return { error: null, data: ins.args[0].map((l, i) => Object.assign({ id: "l" + id + "-" + i, qty_received: 0, issue: null }, l)) };
+    return { error: null, data: [] };
+  });
+  w.view = "suppliers";
+  w.render();
+  const btn = a.$("view").querySelector('#poall button[data-po="createAll"]');
+  assert.ok(btn, "the Create all button shows when there are several suppliers");
+  await w.createAllPOs();
+  const drafts = plain(w.POS).filter((p) => p.status === "draft");
+  assert.equal(drafts.length, groups.size);
+  assert.equal(new Set(drafts.map((p) => p.supplier_id || "none")).size, groups.size, "one per supplier");
+  assert.ok(drafts.every((p) => p.lines.length > 0));
+  assert.equal(w.view, "suppliers", "stays on Suppliers to review");
+  assert.match(a.$("toast").textContent, new RegExp("Created " + groups.size + " draft orders"));
+  // A second tap creates nothing new.
+  await w.createAllPOs();
+  assert.equal(plain(w.POS).filter((p) => p.status === "draft").length, groups.size);
+  assert.match(a.$("toast").textContent, /already has a draft/);
+});
+
+test("Create all asks first and does nothing if cancelled", async () => {
+  const { a, w } = await app();
+  w.confirm = () => false;
+  await w.createAllPOs();
+  assert.equal(a.fake.calls.filter((c) => c.table === "purchase_orders").length, 0);
+});
