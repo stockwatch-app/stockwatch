@@ -80,7 +80,9 @@ $("view").addEventListener("submit", async function (e) {
     o[k] = v;
   });
   try {
-    if (e.target.id === "rf") {
+    if (e.target.id === "fctform") {
+      await saveTarget($("fct").value);
+    } else if (e.target.id === "rf") {
       // A product already stocked keeps its own price, category and minimum (change those with Edit).
       var kn = knownProduct(o.name);
       await recv({

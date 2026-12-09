@@ -1723,6 +1723,7 @@ function V_insights() {
       "</div>";
   } else if (tab === "menu") {
     body =
+      priceFixCard() +
       (dish_h || "") +
       (me_h || "") +
       "<h3>Price vs cost</h3>" +
@@ -1993,6 +1994,154 @@ function menuOpts(sel) {
       "</option>"
     );
   }).join("");
+}
+/* ---------- Smart price fix ---------- */
+// The owner's target food cost as a fraction: saved with their settings (targets.sql), or on this
+// device until that SQL is run, else 30%.
+function fcTarget() {
+  if (ALERTS && +ALERTS.target_food_cost > 0) return ALERTS.target_food_cost / 100;
+  try {
+    var v = +localStorage.getItem("sw_fct_" + (biz && biz.id));
+    if (v > 0) return v / 100;
+  } catch (e) {}
+  return 0.3;
+}
+async function saveTarget(pct) {
+  pct = Math.round(+pct * 10) / 10;
+  if (!(pct >= 5 && pct <= 80)) return toast("Enter a target between 5% and 80%.");
+  if (ALERTS && "target_food_cost" in ALERTS) {
+    var r = await sb
+      .from("alert_settings")
+      .update({ target_food_cost: pct })
+      .eq("business_id", biz.id)
+      .select()
+      .single();
+    if (r.error) return toast("Could not save: " + r.error.message);
+    ALERTS = r.data;
+    toast("Target saved");
+  } else {
+    try {
+      localStorage.setItem("sw_fct_" + biz.id, String(pct));
+    } catch (e) {}
+    toast("Saved on this device. Run targets.sql in Supabase to save it everywhere.");
+  }
+  render();
+}
+// The cheapest other supplier's latest price per product in the last 90 days (from deliveries).
+function cheaperSupplier(pid) {
+  var since = Date.now() - 90 * 864e5,
+    last = {},
+    latest = null;
+  M.forEach(function (m) {
+    if (m.type !== "received" || m.product_id !== pid || !(+m.qty > 0) || !(+m.value > 0)) return;
+    var t = new Date(m.created_at).getTime();
+    if (t < since) return;
+    var s = m.reason || "No supplier";
+    if (!last[s] || t > last[s].t) last[s] = { t: t, u: m.value / m.qty };
+    if (!latest || t > latest.t) latest = { t: t, s: s };
+  });
+  if (!latest) return null;
+  var best = null;
+  Object.keys(last).forEach(function (s) {
+    if (s !== latest.s && (!best || last[s].u < best.unitCost)) best = { supplier: s, unitCost: last[s].u };
+  });
+  return best;
+}
+function priceFixes() {
+  var c30 = Date.now() - 30 * 864e5,
+    sold = {},
+    T = fcTarget();
+  M.forEach(function (m) {
+    if (m.type === "sold" && m.menu_item_id && new Date(m.created_at).getTime() > c30)
+      sold[m.menu_item_id] = (sold[m.menu_item_id] || 0) + (+m.qty || 0);
+  });
+  return MENU.map(function (d) {
+    var fx = FIN.priceFix(
+      {
+        name: d.name,
+        price: d.price,
+        sold30: sold[d.id] || 0,
+        ingredients: MING.filter(function (g) {
+          return g.menu_item_id === d.id;
+        }).map(function (g) {
+          var p = prod(g.product_id) || {};
+          return { name: p.name, unit: p.unit, qty: +g.qty, unitCost: p.id ? ucost(p) : 0, cheaper: p.id ? cheaperSupplier(p.id) : null };
+        }),
+      },
+      T,
+    );
+    if (fx) fx.id = d.id;
+    return fx;
+  })
+    .filter(Boolean)
+    .sort(function (a, b) {
+      return b.monthly - a.monthly || b.foodCost - a.foodCost;
+    });
+}
+function pfixLabel(o) {
+  if (o.kind === "supplier")
+    return "Buy " + o.ingredient + " from " + o.supplier + " (" + money(o.to) + " vs " + money(o.from) + " per " + o.unit + ")";
+  if (o.kind === "portion")
+    return "Trim " + o.ingredient + " from " + num(o.from) + " to " + num(o.to) + " " + o.unit + " (" + o.pct + "% less)";
+  return "Raise the price from " + money(o.from) + " to " + money(o.to);
+}
+function priceFixCard() {
+  var T = fcTarget(),
+    fx = priceFixes(),
+    tot = fx.reduce(function (a, x) {
+      return a + x.monthly;
+    }, 0),
+    row = function (x) {
+      var others = x.options.filter(function (o) {
+        return o !== x.best;
+      });
+      return (
+        '<div class="item pfix"><div style="flex:1;min-width:220px"><div class="row sp"><b>' +
+        esc(x.name) +
+        '</b><span class="tag r">' +
+        x.foodCost +
+        "% food cost</span></div><div class=\"pbest\"><span class=\"mic\" style=\"color:var(--sage2)\" aria-hidden=\"true\">→</span><span><b>" +
+        esc(pfixLabel(x.best)) +
+        "</b>" +
+        (x.best.fixes ? "" : " (closes part of the gap)") +
+        (x.sold30 > 0 && x.best.monthly > 0 ? ' <span class="mut">+' + money(x.best.monthly) + " a month</span>" : "") +
+        '</span></div><div class="mut">' +
+        (x.sold30 > 0 ? "Costs you about " + money(x.monthly) + " a month over target. " : "No sales in the last 30 days. ") +
+        (others.length ? "Or: " + esc(others.map(pfixLabel).join("; ")) + "." : "") +
+        '</div></div><button data-a="dedit" data-id="' +
+        esc(x.id) +
+        '">Edit dish</button></div>'
+      );
+    };
+  return (
+    '<div class="card" id="pricefix" style="margin-bottom:14px"><h3 style="margin-top:0">Smart price fix</h3>' +
+    (fx.length
+      ? '<p class="takeaway">' +
+        fx.length +
+        (fx.length === 1 ? " dish is" : " dishes are") +
+        " over your " +
+        Math.round(T * 1000) / 10 +
+        "% target" +
+        (tot > 0 ? ", costing about " + money(tot) + " a month." : ".") +
+        "</p>" +
+        fx.slice(0, 3).map(row).join("") +
+        (fx.length > 3
+          ? '<details><summary class="mut" style="cursor:pointer;padding:8px 0">Show ' +
+            (fx.length - 3) +
+            " more</summary>" +
+            fx.slice(3).map(row).join("") +
+            "</details>"
+          : "")
+      : '<p class="mut">' +
+        (MENU.length
+          ? "Every dish with a recipe is at or under your target. Nice."
+          : "Add menu items with recipes to see which dishes cost too much to make.") +
+        "</p>") +
+    '<form class="row" id="fctform" style="margin-top:10px"><label style="margin:0">Target food cost <span class="row" style="gap:6px"><input id="fct" type="number" min="5" max="80" step="0.5" style="width:90px" value="' +
+    Math.round(T * 1000) / 10 +
+    '"><span>%</span></span></label><button type="submit" style="align-self:flex-end">Save</button></form>' +
+    '<details class="mhow"><summary>How fixes are chosen</summary><p>For each dish over your target, Stockwatch looks for the smallest change, in order of how little guests notice: a cheaper price another supplier charged you for one ingredient in the last 90 days, a trim of the costliest ingredient (never more than 15%), then a price rise rounded up to the next 25 cents. Monthly amounts use the last 30 days of sales and assume they stay the same.</p></details></div>'
+  );
 }
 function menuCost(d) {
   return MING.filter(function (g) {

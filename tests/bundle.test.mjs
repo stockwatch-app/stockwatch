@@ -30,3 +30,16 @@ test("every app file is in the bundle, errors.js first, and Supabase is pinned e
   const onDisk = fs.readdirSync(path.join(root, "js")).filter((f) => f.endsWith(".js") && f !== "bundle.js");
   for (const f of onDisk) assert.ok(APP_FILES.includes("js/" + f), "js/" + f + " is missing from the build list");
 });
+
+test("no two app files define the same top-level function (the later one would silently win)", () => {
+  const seen = {};
+  const dupes = [];
+  for (const f of APP_FILES.filter((x) => x.startsWith("js/"))) {
+    const src = fs.readFileSync(path.join(root, f), "utf8");
+    for (const m of src.matchAll(/^(?:async\s+)?function\s+([\w$]+)\s*\(/gm)) {
+      if (seen[m[1]] && seen[m[1]] !== f) dupes.push(m[1] + " in " + seen[m[1]] + " and " + f);
+      else seen[m[1]] = f;
+    }
+  }
+  assert.deepEqual(dupes, []);
+});

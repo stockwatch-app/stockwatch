@@ -604,6 +604,86 @@ var FIN = {
       pctOfSales: rev > 0 ? Math.round((total / rev) * 1000) / 10 : null,
     };
   },
+  // Smart price fix: for a dish over the target food cost, the smallest change that brings it back.
+  // Options are tried in order of how little the guest notices: a cheaper supplier for one ingredient
+  // (invisible), a small trim of the costliest ingredient (15% at most), then a price rise rounded up to
+  // the next 25 cents. "monthly" is what the gap costs at the last 30 days' sales.
+  // dish: { name, price, sold30, ingredients: [{ name, unit, qty, unitCost, cheaper: { supplier, unitCost } | null }] }
+  priceFix: function (dish, target) {
+    var price = +dish.price || 0,
+      ing = (dish.ingredients || []).filter(function (g) {
+        return +g.qty > 0 && +g.unitCost > 0;
+      }),
+      cost = ing.reduce(function (a, g) {
+        return a + g.qty * g.unitCost;
+      }, 0);
+    if (!(price > 0) || !(cost > 0) || !(target > 0) || cost / price <= target + 1e-9) return null;
+    var need = cost - target * price, // dollars per plate to remove to hit the target
+      sold = +dish.sold30 || 0,
+      opts = [],
+      r2 = FIN.r2;
+    var sw = ing
+      .filter(function (g) {
+        return g.cheaper && g.cheaper.unitCost < g.unitCost * 0.97;
+      })
+      .map(function (g) {
+        return { g: g, save: g.qty * (g.unitCost - g.cheaper.unitCost) };
+      })
+      .sort(function (a, b) {
+        return b.save - a.save;
+      })[0];
+    if (sw && sw.save >= need * 0.25)
+      opts.push({
+        kind: "supplier",
+        fixes: sw.save >= need - 1e-9,
+        perPlate: r2(sw.save),
+        monthly: r2(sw.save * sold),
+        ingredient: sw.g.name,
+        supplier: sw.g.cheaper.supplier,
+        from: r2(sw.g.unitCost),
+        to: r2(sw.g.cheaper.unitCost),
+        unit: sw.g.unit,
+      });
+    var big = ing.slice().sort(function (a, b) {
+      return b.qty * b.unitCost - a.qty * a.unitCost;
+    })[0];
+    if (big && need <= big.qty * big.unitCost * 0.15) {
+      var newQty = Math.floor((big.qty - need / big.unitCost) * 100) / 100;
+      opts.push({
+        kind: "portion",
+        fixes: true,
+        perPlate: r2((big.qty - newQty) * big.unitCost),
+        monthly: r2((big.qty - newQty) * big.unitCost * sold),
+        ingredient: big.name,
+        from: big.qty,
+        to: newQty,
+        unit: big.unit,
+        pct: Math.round((1 - newQty / big.qty) * 100),
+      });
+    }
+    var newPrice = Math.max(price + 0.25, Math.ceil((cost / target) / 0.25 - 1e-9) * 0.25);
+    opts.push({
+      kind: "price",
+      fixes: true,
+      perPlate: r2(newPrice - price),
+      monthly: r2((newPrice - price) * sold),
+      from: r2(price),
+      to: r2(newPrice),
+    });
+    return {
+      name: dish.name,
+      cost: r2(cost),
+      price: r2(price),
+      foodCost: Math.round((cost / price) * 1000) / 10,
+      monthly: r2(need * sold),
+      sold30: sold,
+      best:
+        opts.find(function (o) {
+          return o.fixes;
+        }) || opts[opts.length - 1],
+      options: opts,
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),

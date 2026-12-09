@@ -591,3 +591,14 @@ textarea {
   margin-right: 6px;
   vertical-align: -1px;
 }
+
+/* Smart price fix rows */
+.pfix {
+  align-items: flex-start;
+}
+.pbest {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0 4px;
+}
