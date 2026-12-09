@@ -5137,6 +5137,112 @@ var FIN = {
       foodPct: pct(food),
     };
   },
+  // Usage forecast for one product from its movements (used + wasted + sold), in local days.
+  // level: average a day over the last 4 weeks (same as weekly()/7). With 3+ weeks of history, a
+  // day-of-week pattern from the last 8 weeks, pulled toward 1 when there are few weeks, so Friday
+  // can be 1.4x and Monday 0.7x. sigma: how far real days land from the forecast, for safety stock.
+  forecast: function (moves, now) {
+    now = now || Date.now();
+    var D = 864e5,
+      day0 = new Date(now);
+    day0.setHours(0, 0, 0, 0);
+    var t0 = day0.getTime(),
+      first = t0,
+      use = {};
+    (moves || []).forEach(function (m) {
+      var t = new Date(m.created_at).getTime();
+      if (t < first) first = t;
+      if (m.type !== "used" && m.type !== "wasted" && m.type !== "sold") return;
+      var d = Math.floor((t0 - new Date(new Date(t).setHours(0, 0, 0, 0)).getTime()) / D + 0.5); // days ago, 0 = today
+      if (d >= 1 && d <= 56) use[d] = (use[d] || 0) + (+m.qty || 0); // completed days only: today is partial
+    });
+    var hist = Math.max(7, Math.min(56, Math.floor((t0 - first) / D) + 1)),
+      sum = function (a, b) {
+        var s = 0;
+        for (var i = a; i < b; i++) s += use[i] || 0;
+        return s;
+      },
+      lw = Math.min(28, hist),
+      level = sum(1, lw + 1) / lw,
+      f = [1, 1, 1, 1, 1, 1, 1],
+      weeks = Math.floor(hist / 7);
+    if (weeks >= 3 && level > 0) {
+      var n = weeks * 7,
+        avg = sum(1, n + 1) / n,
+        by = [0, 0, 0, 0, 0, 0, 0],
+        cnt = [0, 0, 0, 0, 0, 0, 0];
+      for (var i = 1; i <= n; i++) {
+        var dow = new Date(t0 - i * D + D / 2).getDay();
+        by[dow] += use[i] || 0;
+        cnt[dow]++;
+      }
+      if (avg > 0) {
+        f = by.map(function (s, k) {
+          var raw = s / cnt[k] / avg;
+          return (cnt[k] * raw + 3) / (cnt[k] + 3); // like 3 extra average weeks: few weeks, small pattern
+        });
+        var mean =
+          f.reduce(function (a, b) {
+            return a + b;
+          }, 0) / 7;
+        f = f.map(function (x) {
+          return x / mean;
+        });
+      }
+    }
+    var dw = function (i) {
+        return new Date(t0 - i * D + D / 2).getDay();
+      },
+      ss = 0,
+      nn = Math.min(28, hist);
+    for (var j = 1; j <= nn; j++) {
+      var e = (use[j] || 0) - level * f[dw(j)];
+      ss += e * e;
+    }
+    var sigma = nn > 1 ? Math.sqrt(ss / (nn - 1)) : 0,
+      names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      busy = f
+        .map(function (x, k) {
+          return { x: x, k: k };
+        })
+        .filter(function (o) {
+          return weeks >= 4 && o.x >= 1.25;
+        })
+        .sort(function (a, b) {
+          return b.x - a.x;
+        })
+        .slice(0, 2)
+        .map(function (o) {
+          return names[o.k];
+        });
+    return { level: level, factors: f, sigma: sigma, weeks: weeks, busy: busy, t0: t0 };
+  },
+  // Forecast use over the next n days, starting today.
+  fsum: function (fc, n) {
+    var s = 0,
+      whole = Math.floor(n);
+    for (var i = 0; i < whole; i++) s += fc.level * fc.factors[new Date(fc.t0 + i * 864e5 + 432e5).getDay()];
+    if (n > whole) s += (n - whole) * fc.level * fc.factors[new Date(fc.t0 + whole * 864e5 + 432e5).getDay()];
+    return s;
+  },
+  // Days until `on` runs out at the forecast (null when nothing is being used).
+  daysLeft: function (fc, on) {
+    if (!(fc.level > 0)) return null;
+    var left = +on || 0;
+    for (var i = 0; i < 365; i++) {
+      var u = fc.level * fc.factors[new Date(fc.t0 + i * 864e5 + 432e5).getDay()];
+      if (u >= left) return i + (u > 0 ? left / u : 0);
+      left -= u;
+    }
+    return 365;
+  },
+  // Safety stock: enough for 95% of delivery windows (1.65 x the day-to-day swing x sqrt(lead days)),
+  // never less than 1 day of average use or more than max(3, lead) days.
+  safety: function (fc, lead) {
+    if (!(fc.level > 0)) return 0;
+    var z = 1.65 * fc.sigma * Math.sqrt(Math.max(1, lead));
+    return Math.min(Math.max(z, fc.level), fc.level * Math.max(3, lead));
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),
@@ -5824,15 +5930,23 @@ function recs() {
         return x.id === p.supplier_id;
       }),
       lead = s ? +s.lead_days || 2 : 2,
-      d = weekly(p) / 7,
+      // Forecast with the day-of-week pattern (FIN.forecast): enough to last until the delivery arrives
+      // plus safety stock, and an order that covers a week after it arrives.
+      fc = FIN.forecast(
+        M.filter(function (m) {
+          return m.product_id === p.id;
+        }),
+      ),
+      d = fc.level,
       on = tot(p),
       mn = +p.min_qty || 0,
-      rp = Math.max(d * (lead + 2), mn);
+      safe = FIN.safety(fc, lead),
+      rp = Math.max(FIN.fsum(fc, lead) + safe, mn);
     if (!(rp > 0) || on > rp) return;
-    var q = Math.max(1, Math.ceil(d * (lead + 7) + mn - on));
+    var q = Math.max(1, Math.ceil(FIN.fsum(fc, lead + 7) + Math.max(safe, mn) - on - 1e-9));
     if (d === 0) q = Math.max(1, Math.ceil(mn * 2 - on));
     if (hasPack(p)) q = Math.ceil(q / +p.pack_size) * +p.pack_size; // suppliers sell whole packs
-    var out = d > 0 ? on / d : null;
+    var out = FIN.daysLeft(fc, on);
     o.push({
       p: p,
       s: s,
@@ -5842,6 +5956,8 @@ function recs() {
       out: out,
       by: out === null ? 0 : Math.floor(out - lead),
       cost: q * ucost(p),
+      busy: fc.busy,
+      safe: safe,
     });
   });
   return o.sort(function (a, b) {
@@ -5858,6 +5974,7 @@ function rrow(r) {
     esc(r.p.unit) +
     " left" +
     (r.out !== null ? " · about " + Math.round(r.out) + " days of stock" : "") +
+    (r.busy && r.busy.length ? " · busiest " + r.busy.join(" & ") : "") +
     (r.s ? " · " + esc(r.s.name) + ", " + r.lead + "d delivery" : "") +
     '</span></span><span class="row"><span class="tag ' +
     (r.by <= 0 ? "r" : "g") +
@@ -6053,6 +6170,9 @@ function V_suppliers() {
     }, 0);
   var h =
     '<div class="row sp" style="margin-bottom:14px"><h2 style="margin:0">Suppliers</h2><button class="pri" data-a="sadd">Add supplier</button></div><h3 style="margin-top:0">What to order</h3>' +
+    (rc.length
+      ? '<details class="mhow" style="margin:-4px 0 10px"><summary>How order amounts are worked out</summary><p>Each item is forecast from the last 4 weeks of use, with its own day-of-week pattern once there are 3 weeks of history (a Friday rush gets more than a quiet Monday). It is time to order when what is left won&#39;t last until the delivery arrives plus a safety buffer; the buffer grows with how much use swings from day to day (about 95% of deliveries without running out). The amount covers a week after the delivery. Your minimums and pack sizes always apply.</p></details>'
+      : "") +
     (POS !== false && nSup > 1
       ? '<div class="card row sp" id="poall" style="margin-bottom:12px"><span><b>Order from everyone at once</b><br><span class="mut">' +
         nSup +

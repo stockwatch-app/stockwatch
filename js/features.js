@@ -640,15 +640,23 @@ function recs() {
         return x.id === p.supplier_id;
       }),
       lead = s ? +s.lead_days || 2 : 2,
-      d = weekly(p) / 7,
+      // Forecast with the day-of-week pattern (FIN.forecast): enough to last until the delivery arrives
+      // plus safety stock, and an order that covers a week after it arrives.
+      fc = FIN.forecast(
+        M.filter(function (m) {
+          return m.product_id === p.id;
+        }),
+      ),
+      d = fc.level,
       on = tot(p),
       mn = +p.min_qty || 0,
-      rp = Math.max(d * (lead + 2), mn);
+      safe = FIN.safety(fc, lead),
+      rp = Math.max(FIN.fsum(fc, lead) + safe, mn);
     if (!(rp > 0) || on > rp) return;
-    var q = Math.max(1, Math.ceil(d * (lead + 7) + mn - on));
+    var q = Math.max(1, Math.ceil(FIN.fsum(fc, lead + 7) + Math.max(safe, mn) - on - 1e-9));
     if (d === 0) q = Math.max(1, Math.ceil(mn * 2 - on));
     if (hasPack(p)) q = Math.ceil(q / +p.pack_size) * +p.pack_size; // suppliers sell whole packs
-    var out = d > 0 ? on / d : null;
+    var out = FIN.daysLeft(fc, on);
     o.push({
       p: p,
       s: s,
@@ -658,6 +666,8 @@ function recs() {
       out: out,
       by: out === null ? 0 : Math.floor(out - lead),
       cost: q * ucost(p),
+      busy: fc.busy,
+      safe: safe,
     });
   });
   return o.sort(function (a, b) {
@@ -674,6 +684,7 @@ function rrow(r) {
     esc(r.p.unit) +
     " left" +
     (r.out !== null ? " · about " + Math.round(r.out) + " days of stock" : "") +
+    (r.busy && r.busy.length ? " · busiest " + r.busy.join(" & ") : "") +
     (r.s ? " · " + esc(r.s.name) + ", " + r.lead + "d delivery" : "") +
     '</span></span><span class="row"><span class="tag ' +
     (r.by <= 0 ? "r" : "g") +
@@ -869,6 +880,9 @@ function V_suppliers() {
     }, 0);
   var h =
     '<div class="row sp" style="margin-bottom:14px"><h2 style="margin:0">Suppliers</h2><button class="pri" data-a="sadd">Add supplier</button></div><h3 style="margin-top:0">What to order</h3>' +
+    (rc.length
+      ? '<details class="mhow" style="margin:-4px 0 10px"><summary>How order amounts are worked out</summary><p>Each item is forecast from the last 4 weeks of use, with its own day-of-week pattern once there are 3 weeks of history (a Friday rush gets more than a quiet Monday). It is time to order when what is left won&#39;t last until the delivery arrives plus a safety buffer; the buffer grows with how much use swings from day to day (about 95% of deliveries without running out). The amount covers a week after the delivery. Your minimums and pack sizes always apply.</p></details>'
+      : "") +
     (POS !== false && nSup > 1
       ? '<div class="card row sp" id="poall" style="margin-bottom:12px"><span><b>Order from everyone at once</b><br><span class="mut">' +
         nSup +
