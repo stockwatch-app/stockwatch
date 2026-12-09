@@ -342,17 +342,38 @@ type MonthReport = {
   price_increases: { name: string; from: number; to: number; pct: number }[];
   top_waste: { name: string; value: number }[];
 };
-// The monthly owner email: the month-end numbers, plus what Stockwatch helped with.
-export function renderMonthly(bizName: string, r: MonthReport, test: boolean) {
+// Dollars of one purchase-order line that didn't arrive as ordered (same math as the app's credit request).
+export function lineShortfall(l: { issue?: string | null; qty_ordered?: number; qty_received?: number; unit_cost?: number }) {
+  if (!l.issue || l.issue === "extra") return 0;
+  const missing =
+    l.issue === "damaged" || l.issue === "substituted"
+      ? Number(l.qty_received) || 0
+      : Math.max(0, (Number(l.qty_ordered) || 0) - (Number(l.qty_received) || 0));
+  return missing * (Number(l.unit_cost) || 0);
+}
+export type Found = { supplier: number; deliveries: number };
+// The monthly owner email. It opens with the one number that shows Stockwatch is worth it (measured
+// savings only: less waste than the month before, plus supplier shortages caught), then the month-end
+// numbers, what it helped with, and what's worth a look.
+export function renderMonthly(bizName: string, r: MonthReport, test: boolean, found?: Found) {
   const n = (x: unknown) => Number(x) || 0;
   const pct = r.food_cost_pct != null ? `${r.food_cost_pct}%` : null;
+  const wasteDiff = n(r.waste) - n(r.waste_prev);
+  const wasteSaved = n(r.waste_prev) > 0 && wasteDiff < 0 ? -wasteDiff : 0;
+  const supplier = n(found?.supplier);
+  const saved = Math.round((wasteSaved + supplier) * 100) / 100;
   const subject =
     (test ? "[Test] " : "") +
-    `Stockwatch: your ${r.month_label} at ${bizName}` +
+    (saved > 0
+      ? `Stockwatch saved you ${money(saved)} in ${r.month_label} at ${bizName}`
+      : `Stockwatch: your ${r.month_label} at ${bizName}`) +
     (pct ? ` · food cost ${pct}` : "");
-  const wasteDiff = n(r.waste) - n(r.waste_prev);
   const wins: string[] = [];
-  if (n(r.waste_prev) > 0 && wasteDiff < 0) wins.push(`Waste down ${money(-wasteDiff)} from the month before.`);
+  if (wasteSaved > 0) wins.push(`Waste down ${money(wasteSaved)} from the month before.`);
+  if (supplier > 0) {
+    const d = n(found?.deliveries);
+    wins.push(`Caught ${money(supplier)} in supplier shortages and damage on ${d} ${d === 1 ? "delivery" : "deliveries"}.`);
+  }
   for (const x of r.price_increases || [])
     wins.push(`Caught a ${x.pct}% price increase on ${x.name} (${money(n(x.from))} → ${money(n(x.to))}).`);
   const watch: string[] = [];
@@ -372,6 +393,9 @@ export function renderMonthly(bizName: string, r: MonthReport, test: boolean) {
     `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:0 auto;color:#28332c">` +
     `<div style="color:#68736b;font-size:12px;text-transform:uppercase;letter-spacing:.06em">Month-end summary</div>` +
     `<h2 style="color:#46634e;margin:4px 0 12px">${esc(bizName)} · ${esc(r.month_label)}</h2>` +
+    (saved > 0
+      ? `<div style="border-left:4px solid #46634e;padding:8px 14px;margin:0 0 16px;background:#edf2ec;border-radius:8px"><div style="color:#28332c;font-size:12px;text-transform:uppercase;letter-spacing:.06em">Stockwatch saved you</div><div style="color:#46634e;font-size:34px;font-weight:700;line-height:1.15">${money(saved)}</div><div style="color:#28332c;font-size:13px">Measured: less waste than the month before, plus supplier shortages caught. No estimates.</div></div>`
+      : "") +
     `<table style="width:100%;border-collapse:collapse;font-size:14px">` +
     row("Opening stock", money(n(r.opening_value))) +
     row("+ Purchases", money(n(r.purchases))) +
@@ -388,6 +412,7 @@ export function renderMonthly(bizName: string, r: MonthReport, test: boolean) {
   const text = [
     `${bizName} · ${r.month_label}`,
     "",
+    ...(saved > 0 ? [`STOCKWATCH SAVED YOU ${money(saved)} (measured: less waste than the month before, plus supplier shortages caught)`, ""] : []),
     `Opening stock ${money(n(r.opening_value))} + purchases ${money(n(r.purchases))} - closing stock ${money(n(r.closing_value))} = food used ${money(n(r.food_used))}`,
     `Sales ${money(n(r.revenue))}${pct ? ` · food cost ${pct}` : ""} · waste ${money(n(r.waste))}`,
     ...(wins.length ? ["", "WHAT STOCKWATCH HELPED WITH", ...wins.map((x) => "- " + x)] : []),
@@ -398,6 +423,28 @@ export function renderMonthly(bizName: string, r: MonthReport, test: boolean) {
   return { subject, html, text };
 }
 // --- digest logic end ---
+
+// Supplier shortages caught on deliveries received in a month (dates are compared in UTC, so a delivery
+// received late on the last evening of a month can land in the next one).
+// deno-lint-ignore no-explicit-any
+async function supplierFound(admin: any, bizId: string, from: string, to: string): Promise<Found> {
+  const po = await admin
+    .from("purchase_orders")
+    .select("id")
+    .eq("business_id", bizId)
+    .gte("received_at", from)
+    .lt("received_at", to);
+  if (po.error || !po.data?.length) return { supplier: 0, deliveries: 0 };
+  const lines = await admin
+    .from("purchase_order_lines")
+    .select("po_id,issue,qty_ordered,qty_received,unit_cost")
+    .in("po_id", po.data.map((p: { id: string }) => p.id));
+  if (lines.error) return { supplier: 0, deliveries: 0 };
+  const per: Record<string, number> = {};
+  for (const l of lines.data || []) per[l.po_id] = (per[l.po_id] || 0) + lineShortfall(l);
+  const vals = Object.values(per).filter((v) => v > 0);
+  return { supplier: Math.round(vals.reduce((a, v) => a + v, 0) * 100) / 100, deliveries: vals.length };
+}
 
 type Settings = {
   business_id: string;
@@ -510,7 +557,7 @@ Deno.serve(async (req) => {
         const local = localParts(st.data?.timezone || DEFAULT_TZ, now);
         const rep = await admin.rpc("sw_month_report_data", { b: b.id, month_start: prevMonthStart(local.date) });
         if (rep.error) return json({ error: "Run the month-end SQL first: " + rep.error.message }, 500);
-        const mail = renderMonthly(b.name, rep.data as MonthReport, true);
+        const mail = renderMonthly(b.name, rep.data as MonthReport, true, await supplierFound(admin, b.id, prevMonthStart(local.date), local.date.slice(0, 8) + "01"));
         await mailer.sendMail({ from: `"Stockwatch" <${GMAIL_USER}>`, to: data.user.email!, subject: mail.subject, html: mail.html, text: mail.text });
         return json({ sent: 1, subject: mail.subject });
       }
@@ -607,7 +654,7 @@ Deno.serve(async (req) => {
             const owner = await admin.auth.admin.getUserById(b.owner_id);
             const to = owner.data?.user?.email;
             if (to) {
-              const mail = renderMonthly(b.name, rep.data as MonthReport, false);
+              const mail = renderMonthly(b.name, rep.data as MonthReport, false, await supplierFound(admin, b.id, prevMonthStart(local.date), local.date.slice(0, 8) + "01"));
               await mailer!.sendMail({ from: `"Stockwatch" <${GMAIL_USER}>`, to, subject: mail.subject, html: mail.html, text: mail.text });
               result.sent++;
             }

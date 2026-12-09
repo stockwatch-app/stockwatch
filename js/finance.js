@@ -481,6 +481,60 @@ var FIN = {
       lessLb: FIN.r2(prev.lb - cur.lb),
     };
   },
+  // Dollars of one purchase-order line that didn't arrive as ordered (what a credit request asks for).
+  lineShortfall: function (l) {
+    if (!l.issue || l.issue === "extra") return 0;
+    var missing =
+      l.issue === "damaged" || l.issue === "substituted"
+        ? +l.qty_received || 0
+        : Math.max(0, (+l.qty_ordered || 0) - (+l.qty_received || 0));
+    return missing * (+l.unit_cost || 0);
+  },
+  // What Stockwatch measurably found in the last 30 days: less waste than the 30 days before, plus
+  // supplier shortages, damage and substitutions caught on received deliveries. Estimates and price
+  // alerts are never added in, and verified decisions are left out because they're already part of
+  // the waste number.
+  moneyFound: function (M, P, POS, now) {
+    var w = FIN.wasteTrend(M, P, now),
+      c0 = now - 30 * 864e5,
+      sup = 0,
+      deliveries = 0;
+    (POS || []).forEach(function (po) {
+      var t = po.received_at ? new Date(po.received_at).getTime() : 0;
+      if (!t || t <= c0 || t > now) return;
+      var amt = (po.lines || []).reduce(function (a, l) {
+        return a + FIN.lineShortfall(l);
+      }, 0);
+      if (amt > 0) {
+        sup += amt;
+        deliveries++;
+      }
+    });
+    var waste = w.ready && w.less > 0 ? w.less : 0,
+      byP = {},
+      name = {},
+      leak = null;
+    P.forEach(function (p) {
+      name[p.id] = p.name;
+    });
+    M.forEach(function (m) {
+      var t = new Date(m.created_at).getTime();
+      if (m.type !== "wasted" || t <= c0 || t > now || !name[m.product_id]) return;
+      byP[m.product_id] = (byP[m.product_id] || 0) + (+m.value || 0);
+    });
+    Object.keys(byP).forEach(function (id) {
+      if (byP[id] > 0 && (!leak || byP[id] > leak.value)) leak = { id: id, name: name[id], value: byP[id] };
+    });
+    if (leak) leak.value = FIN.r2(leak.value);
+    return {
+      leak: leak,
+      waste: w,
+      wasteSaved: FIN.r2(waste),
+      supplier: FIN.r2(sup),
+      deliveries: deliveries,
+      total: FIN.r2(waste + sup),
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),

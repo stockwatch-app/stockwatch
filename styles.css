@@ -469,3 +469,81 @@ textarea {
   border-radius: 8px;
   font: inherit;
 }
+
+/* Money saved card (Today). One big number, lines that start with their number, one action. */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.mcard {
+  border-left: 4px solid var(--sage2);
+  margin-bottom: 14px;
+}
+.mlabel {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mut);
+}
+.mbig {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--sage2);
+  margin: 4px 0 2px;
+}
+.mroi {
+  font-weight: 600;
+  color: var(--sage2);
+  margin-bottom: 6px;
+}
+.mnone {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 6px 0 2px;
+}
+.mline,
+.mleak > div {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 6px;
+}
+.mic {
+  width: 14px;
+  flex: none;
+  text-align: center;
+  font-weight: 700;
+}
+.mleak {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.mleak > div {
+  margin-top: 0;
+}
+.mleak button {
+  min-height: 44px;
+  padding: 0 16px;
+}
+.mhow {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--mut);
+}
+.mhow summary {
+  cursor: pointer;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.mhow p {
+  margin: 4px 0 0;
+}

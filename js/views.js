@@ -63,42 +63,83 @@ function stat(v, l, c) {
     "</div></div>"
   );
 }
-// "Waste saved": the last 30 days against the 30 before, plus verified savings from decisions (owners).
-// Only measured numbers: no projections and no CO2 figure, so nothing here overstates the impact.
-function wasteCard() {
-  var w = FIN.wasteTrend(M, P, Date.now()),
+// "Money saved": the one number an owner checks to know Stockwatch is worth paying for.
+// Layout follows dashboard and eye-tracking research: one big number first (people look at big numbers
+// before anything else), every line starts with its number (people scan the start of lines), arrows and
+// words as well as color (red-green colorblindness), one suggested action (fewer choices, more action),
+// and the method behind a tap instead of on screen. Only measured money is counted, never projections.
+function moneyCard() {
+  var now = Date.now(),
+    f = FIN.moneyFound(M, P, POS, now),
+    w = f.waste,
     ver = 0;
   if (can("money"))
     DEC.forEach(function (d) {
-      var o = FIN.outcome(d, M, Date.now());
+      var o = FIN.outcome(d, M, now);
       if (o.state === "verified") ver += o.total;
     });
-  var h = '<div class="card" id="wastecard" style="margin-top:14px;border-left:4px solid var(--sage)">',
-    sub = "";
-  if (!w.ready)
+  var line = function (icon, color, amount, text) {
     return (
-      h +
-      '<span class="mut">WASTE SAVED</span><div><b>Your comparison starts after 30 days of tracking.</b></div><div class="mut">Then this shows how much less you threw away than the month before.</div></div>'
+      '<div class="mline"><span class="mic" style="color:' +
+      color +
+      '" aria-hidden="true">' +
+      icon +
+      '</span><span><b class="num">' +
+      amount +
+      "</b> " +
+      esc(text) +
+      "</span></div>"
     );
-  var big =
-    w.less > 0
-      ? money(w.less) + " less waste"
-      : w.less < 0
-        ? money(-w.less) + " more waste"
-        : "Same as the month before";
-  sub = "Thrown away: " + money(w.cur.value) + " in the last 30 days, " + money(w.prev.value) + " in the 30 before.";
-  if (w.lessLb > 0)
-    sub += " " + num(w.lessLb) + " lb less food in the trash (products counted by weight).";
-  if (ver > 0) sub += " Verified savings from actions you took: " + money(ver) + ".";
+  };
+  var rows = "";
+  if (w.ready && w.less > 0)
+    rows += line("▼", "var(--sage2)", money(w.less), "less waste than the 30 days before");
+  else if (w.ready && w.less < 0)
+    rows += line("▲", "var(--red)", money(-w.less), "more waste than the 30 days before");
+  if (f.supplier > 0)
+    rows += line(
+      "✓",
+      "var(--sage2)",
+      money(f.supplier),
+      "in supplier shortages and damage caught on " +
+        f.deliveries +
+        (f.deliveries === 1 ? " delivery" : " deliveries"),
+    );
+  if (w.ready && w.lessLb > 0)
+    rows += line("▼", "var(--sage2)", num(w.lessLb) + " lb", "less food in the trash");
+  var head;
+  if (f.total > 0)
+    head =
+      '<div class="mbig num">' +
+      money(f.total) +
+      "</div>" +
+      (PLAN_PRICE > 0 && f.total >= PLAN_PRICE
+        ? '<div class="mroi">' + Math.floor(f.total / PLAN_PRICE) + "× what Stockwatch costs</div>"
+        : "");
+  else
+    head =
+      '<div class="mnone">' +
+      (w.ready
+        ? "Nothing measured yet this month."
+        : "Your savings show up here after 30 days of tracking.") +
+      '</div><div class="mut">Log waste and receive deliveries against orders, and Stockwatch adds up what it saves you.</div>';
+  var leak = f.leak
+    ? '<div class="mleak"><div><span class="mic" style="color:var(--red)" aria-hidden="true">!</span><span><b>Biggest leak:</b> ' +
+      esc(f.leak.name) +
+      ' · <b class="num">' +
+      money(f.leak.value) +
+      '</b> thrown away in 30 days</span></div><button data-a="prod" data-id="' +
+      esc(f.leak.id) +
+      '">Fix this</button></div>'
+    : "";
   return (
-    h +
-    '<span class="mut">WASTE SAVED, LAST 30 DAYS VS THE 30 BEFORE</span><div style="font-size:24px;font-weight:700;color:' +
-    (w.less > 0 ? "var(--sage2)" : w.less < 0 ? "var(--red)" : "inherit") +
-    '">' +
-    esc(big) +
-    '</div><div class="mut">' +
-    esc(sub) +
-    "</div></div>"
+    '<div class="card mcard" id="moneycard"><div class="mlabel">Money Stockwatch saved you · last 30 days</div>' +
+    head +
+    rows +
+    leak +
+    '<details class="mhow"><summary>How this is counted</summary><p>Less waste compares what was thrown away in the last 30 days with the 30 days before. Supplier catches are deliveries you received against an order and marked short, damaged or substituted. Price alerts and projections are never added in.' +
+    (ver > 0 ? " Verified results from your decisions so far: " + money(ver) + " (already part of the waste number)." : "") +
+    "</p></details></div>"
   );
 }
 function V_today() {
@@ -224,9 +265,34 @@ function V_today() {
         "Sell it, run a special, or use it first.",
       "stock",
     ]);
+  // At most 3 at once, most urgent first (red before gold); the rest wait behind "Show more".
+  var priRow = function (x) {
+    return (
+      '<div class="item" style="border-left:4px solid ' +
+      (x[0] === "r" ? "var(--red)" : "var(--gold)") +
+      '"><span><b>' +
+      esc(x[1]) +
+      '</b><br><span class="mut">' +
+      esc(x[2]) +
+      "</span></span><button data-a='go' data-id='" +
+      x[3] +
+      "'>Review</button></div>"
+    );
+  };
+  pri.sort(function (a, b) {
+    return (a[0] === "r" ? 0 : 1) - (b[0] === "r" ? 0 : 1);
+  });
+  if (can("costs")) h += moneyCard();
   h +=
     '<h3 style="margin-top:0">Needs your attention</h3>' +
-    (pri.length
+    (pri.length > 3
+      ? pri.slice(0, 3).map(priRow).join("") +
+        '<details id="primore"><summary class="mut" style="cursor:pointer;padding:8px 0">Show ' +
+        (pri.length - 3) +
+        " more</summary>" +
+        pri.slice(3).map(priRow).join("") +
+        "</details>"
+      : pri.length
       ? pri
           .map(function (x) {
             return (
@@ -255,8 +321,7 @@ function V_today() {
           wv ? "var(--gold)" : "",
         ) + stat(money(sv), "Stock on hand")
       : "") +
-    "</div>" +
-    (can("costs") ? wasteCard() : "");
+    "</div>";
   var expVal = expd.reduce(function (a, b) {
     return a + b.qty * b.cost;
   }, 0);

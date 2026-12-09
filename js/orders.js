@@ -124,7 +124,7 @@ function creditText(po) {
           l.issue === "damaged" || l.issue === "substituted"
             ? l.qty_received
             : Math.max(0, l.qty_ordered - l.qty_received),
-        amt = missing * l.unit_cost;
+        amt = FIN.lineShortfall(l);
       total += amt;
       return (
         "- " +

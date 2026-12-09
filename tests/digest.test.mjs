@@ -17,7 +17,7 @@ const code =
 const js = (await transform(code, { loader: "ts", format: "esm" })).code;
 const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sw-digest-")), "digest.mjs");
 fs.writeFileSync(file, js);
-const { buildDigest, renderEmail, localParts, pushText, renderMonthly, prevMonthStart } =
+const { buildDigest, renderEmail, localParts, pushText, renderMonthly, prevMonthStart, lineShortfall } =
   await import(pathToFileURL(file).href);
 
 const now = Date.UTC(2026, 10, 29, 13, 0, 0); // 7:00 am in Chicago
@@ -182,7 +182,8 @@ test("monthly summary email: numbers, savings, and things to look at", () => {
     top_waste: [{ name: "Whole milk", value: 8 }],
   };
   const m = renderMonthly("Maple <Cafe>", r, false);
-  assert.equal(m.subject, "Stockwatch: your October 2026 at Maple <Cafe> · food cost 93.8%");
+  assert.equal(m.subject, "Stockwatch saved you $12.00 in October 2026 at Maple <Cafe> · food cost 93.8%");
+  assert.match(m.text, /STOCKWATCH SAVED YOU \$12\.00/);
   assert.ok(m.html.includes("Maple &lt;Cafe&gt;"), "business name is escaped in the email body");
   assert.match(
     m.text,
@@ -206,4 +207,28 @@ test("monthly summary email: numbers, savings, and things to look at", () => {
   assert.equal(up.subject, "[Test] Stockwatch: your October 2026 at X");
   assert.match(up.text, /Waste up \$10\.00/);
   assert.doesNotMatch(up.text, /HELPED WITH/);
+});
+
+test("monthly email adds supplier shortages caught to the savings headline", () => {
+  const r = {
+    month_label: "October 2026",
+    opening_value: 0, purchases: 0, closing_value: 0, food_used: 0, revenue: 0,
+    food_cost_pct: null, waste: 8, waste_prev: 20, count_shortfall: 0,
+    price_increases: [], top_waste: [],
+  };
+  const m = renderMonthly("Cafe", r, false, { supplier: 30.5, deliveries: 2 });
+  assert.equal(m.subject, "Stockwatch saved you $42.50 in October 2026 at Cafe");
+  assert.match(m.text, /Caught \$30\.50 in supplier shortages and damage on 2 deliveries/);
+  assert.ok(m.html.includes("Stockwatch saved you"));
+  const none = renderMonthly("Cafe", { ...r, waste: 30 }, false, { supplier: 0, deliveries: 0 });
+  assert.equal(none.subject, "Stockwatch: your October 2026 at Cafe");
+  assert.doesNotMatch(none.text, /SAVED YOU/);
+});
+
+test("supplier shortfall math matches the app's credit request", () => {
+  assert.equal(lineShortfall({ issue: "short", qty_ordered: 10, qty_received: 7, unit_cost: 2 }), 6);
+  assert.equal(lineShortfall({ issue: "not delivered", qty_ordered: 4, qty_received: 0, unit_cost: 5 }), 20);
+  assert.equal(lineShortfall({ issue: "damaged", qty_ordered: 4, qty_received: 2, unit_cost: 5 }), 10);
+  assert.equal(lineShortfall({ issue: "extra", qty_ordered: 4, qty_received: 9, unit_cost: 5 }), 0);
+  assert.equal(lineShortfall({ issue: null, qty_ordered: 4, qty_received: 4, unit_cost: 5 }), 0);
 });

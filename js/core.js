@@ -1,6 +1,9 @@
 /* Stockwatch: settings, shared state, small helpers, install prompt */
 var SUPABASE_URL = "https://watmifdjgtbavzynbcaa.supabase.co",
   KEY = "sb_publishable_n7T2VcfsMlcVbyDML67_kg_29Ujwfli";
+// Monthly price per location. While it's 0 (free early access) the Money saved card shows no
+// "times what Stockwatch costs" line; set it when billing starts.
+var PLAN_PRICE = 0;
 if (!window.supabase || !window.supabase.createClient) {
   document.getElementById("boot").style.display = "none";
   document.getElementById("auth").style.display = "block";
