@@ -5008,6 +5008,100 @@ var FIN = {
       options: opts,
     };
   },
+  // Price watch, ranked by what it costs per month at the last 30 days' usage (used + wasted; deliveries
+  // if nothing was logged). rises: latest delivery price vs the price about 90 days ago (5%+).
+  // switches: another supplier's price from the last 90 days at least 3% under your latest delivery.
+  // basket: usage-weighted change across every product with a 90-day comparison (3+ products).
+  priceWatch: function (P, M, now) {
+    now = now || Date.now();
+    var D = 864e5,
+      r2 = FIN.r2,
+      rises = [],
+      switches = [],
+      bOld = 0,
+      bNew = 0,
+      bN = 0;
+    P.forEach(function (p) {
+      var rc = M.filter(function (m) {
+        return m.product_id === p.id && m.type === "received" && +m.qty > 0 && +m.value > 0;
+      })
+        .map(function (m) {
+          return { t: new Date(m.created_at).getTime(), u: m.value / m.qty, s: m.reason || "No supplier" };
+        })
+        .filter(function (x) {
+          return x.t <= now;
+        })
+        .sort(function (a, b) {
+          return b.t - a.t;
+        });
+      if (!rc.length) return;
+      var use = 0,
+        got = 0;
+      M.forEach(function (m) {
+        if (m.product_id !== p.id || new Date(m.created_at).getTime() < now - 30 * D) return;
+        if (m.type === "used" || m.type === "wasted") use += +m.qty || 0;
+        if (m.type === "received") got += +m.qty || 0;
+      });
+      if (!(use > 0)) use = got;
+      var last = rc[0];
+      if (rc.length >= 2 && last.t >= now - 120 * D) {
+        var base =
+          rc.find(function (x) {
+            return x.t <= now - 90 * D;
+          }) || rc[rc.length - 1];
+        if (base !== last && base.t >= now - 365 * D) {
+          if (use > 0) {
+            bOld += base.u * use;
+            bNew += last.u * use;
+            bN++;
+          }
+          var pct = (last.u - base.u) / base.u;
+          if (pct >= 0.05)
+            rises.push({
+              id: p.id,
+              name: p.name,
+              unit: p.unit,
+              from: r2(base.u),
+              to: r2(last.u),
+              since: new Date(base.t).toISOString().slice(0, 10),
+              pct: Math.round(pct * 100),
+              monthly: r2((last.u - base.u) * use),
+              supplier: last.s,
+            });
+        }
+      }
+      var best = null;
+      rc.forEach(function (x) {
+        if (x.s === last.s || x.t < now - 90 * D) return;
+        var newer = rc.find(function (y) {
+          return y.s === x.s;
+        });
+        if (newer !== x) return; // only each supplier's latest price
+        if (!best || x.u < best.u) best = x;
+      });
+      if (best && best.u < last.u * 0.97)
+        switches.push({
+          id: p.id,
+          name: p.name,
+          unit: p.unit,
+          supplier: best.s,
+          price: r2(best.u),
+          on: new Date(best.t).toISOString().slice(0, 10),
+          current: r2(last.u),
+          currentSupplier: last.s,
+          pct: Math.round((1 - best.u / last.u) * 100),
+          monthly: r2((last.u - best.u) * use),
+        });
+    });
+    var by = function (a, b) {
+      return b.monthly - a.monthly || b.pct - a.pct;
+    };
+    return {
+      rises: rises.sort(by),
+      switches: switches.sort(by),
+      basket: bN >= 3 && bOld > 0 ? { pct: Math.round(((bNew - bOld) / bOld) * 1000) / 10, monthly: r2(bNew - bOld), products: bN } : null,
+    };
+  },
   outcome: function (d, M, now) {
     if (!d.acted_at || !d.product_id || d.kind !== "waste") return { state: "na" };
     var t0 = new Date(d.acted_at).getTime(),
@@ -5823,17 +5917,97 @@ function supForm(s) {
     },
   );
 }
+function shortDate(iso) {
+  return new Date(iso + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+function priceWatchHtml() {
+  var w = FIN.priceWatch(P, M),
+    rows = function (list, f) {
+      return (
+        list.slice(0, 5).map(f).join("") +
+        (list.length > 5
+          ? '<details><summary class="mut" style="cursor:pointer;padding:8px 0">Show ' +
+            (list.length - 5) +
+            " more</summary>" +
+            list.slice(5).map(f).join("") +
+            "</details>"
+          : "")
+      );
+    },
+    per = function (x) {
+      return x.monthly > 0 ? '<span class="num">' + money(x.monthly) + "</span> a month" : "";
+    },
+    rise = function (x) {
+      return (
+        '<div class="item"><span><b>' +
+        esc(x.name) +
+        '</b><br><span class="mut">' +
+        money(x.from) +
+        " → " +
+        money(x.to) +
+        " per " +
+        esc(x.unit) +
+        " since " +
+        shortDate(x.since) +
+        " · " +
+        esc(x.supplier) +
+        '</span></span><span class="row" style="gap:8px">' +
+        per(x) +
+        '<span class="tag r">Up ' +
+        x.pct +
+        "%</span></span></div>"
+      );
+    },
+    sw = function (x) {
+      return (
+        '<div class="item"><span><b>' +
+        esc(x.name) +
+        '</b><br><span class="mut">' +
+        esc(x.supplier) +
+        " charged " +
+        money(x.price) +
+        " per " +
+        esc(x.unit) +
+        " on " +
+        shortDate(x.on) +
+        " · you last paid " +
+        money(x.current) +
+        " at " +
+        esc(x.currentSupplier) +
+        '</span></span><span class="row" style="gap:8px">' +
+        (x.monthly > 0 ? "Save " + per(x) : "") +
+        '<span class="tag">' +
+        x.pct +
+        "% less</span></span></div>"
+      );
+    },
+    bk = w.basket,
+    swTot = w.switches.reduce(function (a, x) {
+      return a + x.monthly;
+    }, 0),
+    take = bk
+      ? "Your ingredient prices are " +
+        (bk.pct > 0.5 ? "up " + bk.pct + "%" : bk.pct < -0.5 ? "down " + -bk.pct + "%" : "flat") +
+        " over about 90 days" +
+        (Math.abs(bk.monthly) >= 1 ? " (" + money(Math.abs(bk.monthly)) + " a month " + (bk.monthly > 0 ? "more" : "less") + ")" : "") +
+        "."
+      : "";
+  if (swTot >= 1) take += (take ? " " : "") + "Buying from the cheapest recent supplier could save about " + money(swTot) + " a month.";
+  return (
+    '<h3>Price watch</h3><div class="card" id="pwatch">' +
+    (take ? '<p class="takeaway" style="margin-top:0">' + take + "</p>" : "") +
+    (w.rises.length ? "<b>Going up</b>" + rows(w.rises, rise) : "") +
+    (w.switches.length ? '<b style="display:block;margin-top:10px">Cheaper elsewhere</b>' + rows(w.switches, sw) : "") +
+    (!w.rises.length && !w.switches.length
+      ? '<p class="mut" style="margin:0">No price rises or cheaper suppliers yet. This fills in as you log deliveries with prices.</p>'
+      : "") +
+    '<details class="mhow"><summary>How this works</summary><p>Prices come from your deliveries. "Going up" compares your latest price with about 90 days ago (5% or more). "Cheaper elsewhere" uses another supplier\'s price from the last 90 days. Monthly amounts use how much you used or wasted in the last 30 days, and are largest first.</p></details></div>'
+  );
+}
 function V_suppliers() {
   var rc = recs(),
     g = {},
-    c90 = Date.now() - 90 * 864e5,
-    pi = priceInfo(),
-    al = pi.filter(function (x) {
-      return x.ch >= 0.1;
-    }),
-    ch = pi.filter(function (x) {
-      return x.cheap && x.cheap !== x.lastSup && x.cp < x.last * 0.95;
-    });
+    c90 = Date.now() - 90 * 864e5;
   rc.forEach(function (r) {
     var k = r.s ? r.s.id : "none";
     (g[k] = g[k] || []).push(r);
@@ -5899,45 +6073,7 @@ function V_suppliers() {
       })
       .join("") || '<div class="card mut">Nothing needs ordering right now.</div>';
   h += poSection();
-  h +=
-    "<h3>Price alerts</h3>" +
-    (al.concat(ch).length
-      ? al
-          .map(function (x) {
-            return (
-              '<div class="item"><span><b>' +
-              esc(x.p.name) +
-              '</b><br><span class="mut">Last delivery ' +
-              money(x.last) +
-              " per " +
-              esc(x.p.unit) +
-              (x.lastSup ? " from " + esc(x.lastSup) : "") +
-              '</span></span><span class="tag r">Up ' +
-              Math.round(x.ch * 100) +
-              "%</span></div>"
-            );
-          })
-          .join("") +
-        ch
-          .map(function (x) {
-            return (
-              '<div class="item"><span><b>' +
-              esc(x.p.name) +
-              '</b><br><span class="mut">' +
-              esc(x.cheap) +
-              " charged " +
-              money(x.cp) +
-              " vs " +
-              money(x.last) +
-              " from " +
-              esc(x.lastSup || "your last supplier") +
-              '</span></span><span class="tag">Save ' +
-              Math.round((1 - x.cp / x.last) * 100) +
-              "%</span></div>"
-            );
-          })
-          .join("")
-      : '<div class="card mut">No price increases yet. Alerts appear when a delivery costs 10% more than the one before, or another supplier was cheaper.</div>');
+  h += priceWatchHtml();
   var pl = P.filter(function (p) {
       return (
         M.filter(function (m) {
