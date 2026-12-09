@@ -527,12 +527,81 @@ var FIN = {
     });
     if (leak) leak.value = FIN.r2(leak.value);
     return {
+      wasteBy: byP,
       leak: leak,
       waste: w,
       wasteSaved: FIN.r2(waste),
       supplier: FIN.r2(sup),
       deliveries: deliveries,
       total: FIN.r2(waste + sup),
+    };
+  },
+  // "Missing food": what counts found short of what should have been on the shelf after every recorded
+  // delivery, sale (including recipe use from Square), prep use and logged waste - the industry's actual
+  // vs theoretical gap. Per product over the last 30 days, net of anything counts found extra, largest
+  // first. Each item gets the most likely place to look. pctOfSales is the gap in points of food cost.
+  missingFood: function (M, P, MING, now) {
+    var c0 = now - 30 * 864e5,
+      per = {},
+      rev = 0,
+      counted = false,
+      recorded = false,
+      inRecipe = {},
+      soldDirect = {};
+    (MING || []).forEach(function (i) {
+      inRecipe[i.product_id] = true;
+    });
+    M.forEach(function (m) {
+      var t = new Date(m.created_at).getTime();
+      if (t <= c0 || t > now) return;
+      if (m.type === "sold") {
+        rev += +m.revenue || 0;
+        recorded = true;
+        if (m.product_id) soldDirect[m.product_id] = true;
+      }
+      if (m.type === "used") recorded = true;
+      if (m.type !== "adjusted" || !/^Count/.test(m.reason || "")) return;
+      counted = true;
+      var down = /down/i.test(m.reason),
+        x = (per[m.product_id] = per[m.product_id] || { qty: 0, value: 0 });
+      x.qty += (down ? 1 : -1) * (+m.qty || 0);
+      x.value += (down ? 1 : -1) * (+m.value || 0);
+    });
+    var byId = {};
+    P.forEach(function (p) {
+      byId[p.id] = p;
+    });
+    var items = Object.keys(per)
+      .filter(function (id) {
+        return per[id].value > 0.005 && byId[id];
+      })
+      .map(function (id) {
+        var p = byId[id];
+        return {
+          id: id,
+          name: p.name,
+          unit: p.unit,
+          qty: FIN.r2(per[id].qty),
+          value: FIN.r2(per[id].value),
+          hint: inRecipe[id]
+            ? "Check portion sizes and the recipe amounts in Stockwatch."
+            : soldDirect[id]
+              ? "Check every sale is rung up, and that waste gets logged."
+              : "Log waste and staff meals when they happen.",
+        };
+      })
+      .sort(function (a, b) {
+        return b.value - a.value;
+      });
+    var total = items.reduce(function (a, x) {
+      return a + x.value;
+    }, 0);
+    return {
+      counted: counted,
+      recorded: recorded,
+      items: items,
+      total: FIN.r2(total),
+      pctOfSales: rev > 0 ? Math.round((total / rev) * 1000) / 10 : null,
     };
   },
   outcome: function (d, M, now) {

@@ -123,13 +123,30 @@ function moneyCard() {
         ? "Nothing measured yet this month."
         : "Your savings show up here after 30 days of tracking.") +
       '</div><div class="mut">Log waste and receive deliveries against orders, and Stockwatch adds up what it saves you.</div>';
-  var leak = f.leak
+  // Biggest leak: the product losing the most money to waste plus food that went missing in counts.
+  var mf = FIN.missingFood(M, P, MING, now),
+    lost = {},
+    top = null;
+  Object.keys(f.wasteBy).forEach(function (id) {
+    lost[id] = { w: f.wasteBy[id], m: 0 };
+  });
+  mf.items.forEach(function (x) {
+    (lost[x.id] = lost[x.id] || { w: 0, m: 0 }).m = x.value;
+  });
+  Object.keys(lost).forEach(function (id) {
+    var v = lost[id].w + lost[id].m;
+    if (v > 0 && prod(id) && (!top || v > top.v)) top = { id: id, v: v, w: lost[id].w, m: lost[id].m };
+  });
+  var parts = top
+    ? [top.m > 0 ? money(top.m) + " missing in counts" : "", top.w > 0 ? money(top.w) + " thrown away" : ""].filter(Boolean)
+    : [];
+  var leak = top
     ? '<div class="mleak"><div><span class="mic" style="color:var(--red)" aria-hidden="true">!</span><span><b>Biggest leak:</b> ' +
-      esc(f.leak.name) +
+      esc(prod(top.id).name) +
       ' · <b class="num">' +
-      money(f.leak.value) +
-      '</b> thrown away in 30 days</span></div><button data-a="prod" data-id="' +
-      esc(f.leak.id) +
+      esc(parts.join(", ")) +
+      '</b> in 30 days</span></div><button data-a="prod" data-id="' +
+      esc(top.id) +
       '">Fix this</button></div>'
     : "";
   return (
@@ -1575,9 +1592,49 @@ function V_insights() {
         .sort(function (x, y) {
           return y.s - x.s;
         })[0];
+    var mf = FIN.missingFood(M, P, MING, Date.now()),
+      missing_h = !mf.counted
+        ? '<div class="mut">Count your shelves (Stock, Count) and Stockwatch shows what went missing: food that should be there after every delivery, sale and logged waste, but isn&#39;t.</div>'
+        : !mf.items.length
+          ? '<div class="mut">Nothing went missing in your counts in the last 30 days.</div>'
+          : (mf.recorded
+              ? ""
+              : '<p class="mut">Sales and prep use aren&#39;t being recorded yet, so food that was used shows up as missing. Connect Square or log sales for a true picture.</p>') +
+            mf.items
+              .slice(0, 5)
+              .map(function (x) {
+                return (
+                  '<div class="hb mrow"><div class="row sp"><span><b>' +
+                  esc(x.name) +
+                  '</b> <span class="mut num">' +
+                  num(x.qty) +
+                  " " +
+                  esc(x.unit) +
+                  '</span></span><b class="num">' +
+                  money(x.value) +
+                  '</b></div><div class="bar" style="background:var(--c3);width:' +
+                  Math.max(3, (x.value / mf.items[0].value) * 100) +
+                  '%"></div><div class="row sp" style="margin-top:6px"><span class="mut">' +
+                  esc(x.hint) +
+                  '</span><button data-a="prod" data-id="' +
+                  esc(x.id) +
+                  '">Open</button></div></div>'
+                );
+              })
+              .join("") +
+            '<details class="mhow"><summary>How this is worked out</summary><p>Each count compares what&#39;s on the shelf with what should be there after every recorded delivery, sale (including recipe use from Square), prep use and logged waste. The gap, minus anything counts found extra, is shown here for the last 30 days. Common causes: bigger portions than the recipe, unlogged waste or staff meals, sales not rung up, short deliveries, or theft.</p></details>';
     body =
       noSales +
       '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">' +
+      card(
+        "Missing food",
+        missing_h,
+        mf.items.length
+          ? money(mf.total) +
+              " of food went missing in 30 days" +
+              (mf.pctOfSales != null ? " (" + mf.pctOfSales + " points of food cost)." : ".")
+          : "",
+      ) +
       card(
         "Where your sales dollars go",
         rev > 0
