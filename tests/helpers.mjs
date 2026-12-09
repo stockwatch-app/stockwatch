@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { APP_FILES, SUPABASE } from "../scripts/build.mjs";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -95,7 +96,9 @@ export function fakeSupabase() {
 // Load index.html and every app script, in the same order the page uses.
 export async function loadApp() {
   const page = fs.readFileSync(path.join(root, "index.html"), "utf8");
-  const scripts = [...page.matchAll(/<script src="(js\/[^"?]+)/g)].map((m) => m[1]);
+  // The page loads one built file (js/bundle.js); tests run the source files it is built from, in
+  // the same order, with a fake Supabase in place of the library.
+  const scripts = APP_FILES.filter((f) => f !== SUPABASE);
   const html = page.replace(/<script[\s\S]*?<\/script>/g, "");
   const dom = new JSDOM(html, {
     url: "https://stockwatch.test/",
