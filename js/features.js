@@ -185,7 +185,8 @@ function priceChart(pid, unit) {
     Y = function (v) {
       return 12 + (H - 34) * (1 - (v - lo) / (hi - lo || 1));
     },
-    cs = ["#46634e", "#94723c", "#a64e48", "#7d8f84", "#b7a98a"],
+    // Suppliers keep their color in a fixed order; past three they share a neutral gray.
+    cs = ["var(--c1)", "var(--c2)", "var(--c3)", "#9aa39c", "#9aa39c"],
     sup = {};
   rc.forEach(function (m) {
     var k = m.reason || "No supplier";
@@ -197,11 +198,11 @@ function priceChart(pid, unit) {
     W +
     " " +
     H +
-    '" width="100%"><text x="2" y="16" font-size="9" fill="#68736b">' +
+    '" width="100%"><text x="2" y="16" font-size="10" fill="#68736b">' +
     money(hi) +
     '</text><text x="2" y="' +
     (H - 22) +
-    '" font-size="9" fill="#68736b">' +
+    '" font-size="10" fill="#68736b">' +
     money(lo) +
     "</text>" +
     nm
@@ -215,8 +216,8 @@ function priceChart(pid, unit) {
             })
             .join(" ") +
           '" fill="none" stroke="' +
-          cs[i % 5] +
-          '" stroke-width="2"></polyline>' +
+          cs[Math.min(i, 4)] +
+          '" stroke-width="2" stroke-linejoin="round"></polyline>' +
           l
             .map(function (m) {
               return (
@@ -225,8 +226,8 @@ function priceChart(pid, unit) {
                 '" cy="' +
                 Y(u(m)) +
                 '" r="4" fill="' +
-                cs[i % 5] +
-                '"><title>' +
+                cs[Math.min(i, 4)] +
+                '" stroke="#fff" stroke-width="2"><title>' +
                 esc(k) +
                 " " +
                 m.created_at.slice(0, 10) +
@@ -241,20 +242,24 @@ function priceChart(pid, unit) {
       .join("") +
     '<text x="36" y="' +
     (H - 6) +
-    '" font-size="9" fill="#68736b">' +
-    rc[0].created_at.slice(0, 10) +
+    '" font-size="10" fill="#68736b">' +
+    new Date(rc[0].created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" }) +
     '</text><text x="' +
     (W - 16) +
     '" y="' +
     (H - 6) +
-    '" text-anchor="end" font-size="9" fill="#68736b">' +
-    rc[rc.length - 1].created_at.slice(0, 10) +
-    '</text></svg><div class="row mut" style="gap:14px">' +
-    nm
-      .map(function (k, i) {
-        return '<span style="color:' + cs[i % 5] + '">━ ' + esc(k) + "</span>";
-      })
-      .join("") +
+    '" text-anchor="end" font-size="10" fill="#68736b">' +
+    new Date(rc[rc.length - 1].created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" }) +
+    '</text></svg>' +
+    (nm.length > 1
+      ? '<div class="legend">' +
+        nm
+          .map(function (k, i) {
+            return '<span><i style="background:' + cs[Math.min(i, 4)] + '"></i>' + esc(k) + "</span>";
+          })
+          .join("") +
+        "</div>"
+      : "") +
     '</div><div class="mut">Price per ' +
     esc(unit) +
     " = delivery cost divided by quantity, from your recorded deliveries.</div>"

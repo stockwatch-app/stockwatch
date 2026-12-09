@@ -547,3 +547,47 @@ textarea {
 .mhow p {
   margin: 4px 0 0;
 }
+
+/* Charts. Series colors pass a colorblind check (green / blue / orange, adjacent ΔE ≥ 15 under
+   deuteranopia); text stays in text colors, never the series color. */
+:root {
+  --c1: #3f8a5c;
+  --c2: #5a7fc0;
+  --c3: #d0643a;
+}
+.takeaway {
+  margin: -6px 0 12px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.hb {
+  margin-bottom: 10px;
+}
+.seg {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin-top: 4px;
+}
+.seg > div:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.seg > div:last-child {
+  border-radius: 0 4px 4px 0;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 6px;
+  vertical-align: -1px;
+}

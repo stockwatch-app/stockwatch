@@ -110,7 +110,7 @@ function moneyCard() {
   var head;
   if (f.total > 0)
     head =
-      '<div class="mbig num">' +
+      '<div class="mbig">' +
       money(f.total) +
       "</div>" +
       (PLAN_PRICE > 0 && f.total >= PLAN_PRICE
@@ -691,14 +691,23 @@ function group(list, key) {
     var k = key(m);
     o[k] = (o[k] || 0) + +m.value;
   });
-  return Object.keys(o)
-    .sort(function (a, b) {
-      return o[b] - o[a];
-    })
-    .slice(0, 6)
-    .map(function (k) {
+  var ks = Object.keys(o).sort(function (a, b) {
+    return o[b] - o[a];
+  });
+  // More than 6 groups: show the top 5 and fold the rest into "Other", so shares of the total stay true.
+  if (ks.length <= 6)
+    return ks.map(function (k) {
       return [k, o[k]];
     });
+  var other = ks.slice(5).reduce(function (a, k) {
+    return a + o[k];
+  }, 0);
+  return ks
+    .slice(0, 5)
+    .map(function (k) {
+      return [k, o[k]];
+    })
+    .concat([["Other", other]]);
 }
 function bars(a, f) {
   f = f || money;
@@ -707,9 +716,9 @@ function bars(a, f) {
     a
       .map(function (x) {
         return (
-          '<div style="margin-bottom:10px"><div class="row sp"><span>' +
+          '<div class="hb"><div class="row sp"><span>' +
           esc(x[0]) +
-          "</span><b>" +
+          '</span><b class="num">' +
           f(x[1]) +
           '</b></div><div class="bar" style="width:' +
           Math.max(3, (x[1] / mx) * 100) +
@@ -1016,21 +1025,6 @@ function V_insights() {
   var bp = bk.map(function (v, i) {
     return v - bc[i] - bw[i];
   });
-  var mx = Math.max.apply(null, bk.concat([1])),
-    chart =
-      '<div style="display:flex;align-items:flex-end;gap:3px;height:90px">' +
-      bk
-        .map(function (v) {
-          return (
-            '<div title="' +
-            money(v) +
-            '" style="flex:1;background:var(--sage);border-radius:3px 3px 0 0;height:' +
-            Math.max(2, (v / mx) * 100) +
-            '%"></div>'
-          );
-        })
-        .join("") +
-      "</div>";
   var pr = P.filter(function (p) {
     return +p.sell_price > 0;
   })
@@ -1357,17 +1351,17 @@ function V_insights() {
               num(t) +
               " " +
               esc(r.p.unit) +
-              '</span></div><div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:4px"><div title="Sold" style="width:' +
+              '</span></div><div class="seg"><div title="Sold" style="width:' +
               (r.sold / t) * 100 +
-              '%;background:var(--sage)"></div><div title="Used" style="width:' +
+              '%;background:var(--c1)"></div><div title="Used" style="width:' +
               (r.used / t) * 100 +
-              '%;background:var(--gold)"></div><div title="Wasted" style="width:' +
+              '%;background:var(--c2)"></div><div title="Wasted" style="width:' +
               (r.wq / t) * 100 +
-              '%;background:var(--red)"></div></div></div>'
+              '%;background:var(--c3)"></div></div></div>'
             );
           })
           .join("") +
-        '<div class="row mut" style="gap:14px"><span style="color:var(--sage)">■ Sold</span><span style="color:var(--gold)">■ Used in dishes and prep</span><span style="color:var(--red)">■ Wasted</span></div>'
+        '<div class="legend"><span><i style="background:var(--c1)"></i>Sold</span><span><i style="background:var(--c2)"></i>Used in dishes and prep</span><span><i style="background:var(--c3)"></i>Wasted</span></div>'
       : '<div class="mut">Appears once you log sales, usage, or waste.</div>';
   var dh = menuStats(a, b).sort(function (x, y) {
     return y.rev - y.cogs - (x.rev - x.cogs);
@@ -1450,8 +1444,16 @@ function V_insights() {
   var hd = function (t) {
       return '<h3 style="margin-top:0">' + t + "</h3>";
     },
-    card = function (t, c) {
-      return '<div class="card">' + hd(t) + c + "</div>";
+    // A chart card: the title says what it shows, the line under it says what it means (people recall a
+    // chart's title and message more than anything else in it).
+    card = function (t, c, msg) {
+      return (
+        '<div class="card">' +
+        hd(t) +
+        (msg ? '<p class="takeaway">' + esc(msg) + "</p>" : "") +
+        c +
+        "</div>"
+      );
     };
   // Findings are needed for the Summary's top 3 and the To do tab count (and the Mark done buttons use FIND).
   var F = FIN.findings({ P: P, B: B, M: M, now: Date.now() });
@@ -1550,6 +1552,29 @@ function V_insights() {
   } else if (tab === "todo") {
     body = dcHtml() + "<h3>More ideas</h3>" + acts_h + ai_h;
   } else if (tab === "charts") {
+    var share = function (a) {
+        var t = a.reduce(function (x, y) {
+          return x + y[1];
+        }, 0);
+        return t ? Math.round((a[0][1] / t) * 100) : 0;
+      },
+      wcat = group(w, function (m) {
+        return (prod(m.product_id) || {}).category || "Other";
+      }),
+      wprod = group(w, function (m) {
+        return m.product_name;
+      }),
+      peakI = bk.reduce(function (x, v, i) {
+        return v > bk[x] ? i : x;
+      }, 0),
+      wasteShare = us
+        .map(function (r) {
+          var t = r.sold + r.used + r.wq;
+          return { n: r.p.name, s: t ? r.wq / t : 0 };
+        })
+        .sort(function (x, y) {
+          return y.s - x.s;
+        })[0];
     body =
       noSales +
       '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">' +
@@ -1558,23 +1583,50 @@ function V_insights() {
         rev > 0
           ? waterfall(rev, cogs, wst)
           : '<div class="mut">Appears once sales are logged.</div>',
+        rev > 0
+          ? "You keep " +
+              Math.round(((rev - cogs - wst) / rev) * 100) +
+              "¢ of every sales dollar after ingredients and waste."
+          : "",
       ) +
       card(
         "Sales and profit trend",
-        rev > 0 ? lineChart(bk, bp) : '<div class="mut">Appears once sales are logged.</div>',
+        rev > 0 ? lineChart(bk, bp, a2, wd) : '<div class="mut">Appears once sales are logged.</div>',
+        rev > 0
+          ? "Best day: " +
+              new Date(a2 + peakI * wd).toLocaleDateString("en-US", {
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+              }) +
+              ", " +
+              money(bk[peakI]) +
+              " in sales."
+          : "",
       ) +
-      card("Busy hours", HM.html) +
-      card("Where each product goes", usage_h) +
+      card("Busy hours", HM.html, HM.tips.length ? HM.tips[0][0] + "." : "") +
+      card(
+        "Where each product goes",
+        usage_h,
+        wasteShare && wasteShare.s > 0
+          ? wasteShare.n + ": " + Math.round(wasteShare.s * 100) + "% ends up in the trash."
+          : "",
+      ) +
       card(
         "Waste by category",
-        donut(
-          group(w, function (m) {
-            return (prod(m.product_id) || {}).category || "Other";
-          }),
-        ),
+        shareBars(wcat),
+        wcat.length ? wcat[0][0] + " is " + share(wcat) + "% of what you throw away." : "",
       ) +
-      card("Where purchasing money goes", donut(tp)) +
-      card("Making the most money", bars(earn)) +
+      card(
+        "Where purchasing money goes",
+        shareBars(tp),
+        tp.length ? share(tp) + "% of your purchasing goes to " + tp[0][0] + "." : "",
+      ) +
+      card(
+        "Making the most money",
+        bars(earn),
+        earn.length ? earn[0][0] + " earns the most: " + money(earn[0][1]) + " profit." : "",
+      ) +
       card(
         "Cash tied up in slow stock",
         hist
@@ -1586,14 +1638,14 @@ function V_insights() {
               )
             : '<div class="mut">No slow stock. Everything is moving.</div>'
           : '<div class="mut">Appears after 30 days of history.</div>',
+        hist && slow.length ? money(slowTot) + " is sitting on shelves, untouched for 30 days." : "",
       ) +
       card(
         "Costliest waste",
-        bars(
-          group(w, function (m) {
-            return m.product_name;
-          }),
-        ),
+        bars(wprod),
+        wprod.length && wprod[0][0] !== "Other"
+          ? wprod[0][0] + " cost the most to throw away: " + money(wprod[0][1]) + "."
+          : "",
       ) +
       card(
         "Losing money",
@@ -2071,56 +2123,38 @@ function V_menu() {
       : '<div class="card mut">No menu items yet. Click Add menu item, for example Avocado toast made from bread, avocado, and olive oil.</div>')
   );
 }
-function donut(a) {
+// Part-to-whole as ranked bars on one baseline (people compare lengths far more accurately than the
+// angles and areas of a donut). Largest first, one hue, share of the full total beside each.
+function shareBars(a) {
   var t = a.reduce(function (x, y) {
     return x + y[1];
   }, 0);
   if (!t) return '<div class="mut">Nothing yet.</div>';
-  var cs = ["#a64e48", "#94723c", "#66816d", "#46634e", "#b7a98a", "#7d8f84"],
-    r = 40,
-    C = 2 * Math.PI * r,
-    off = 0,
-    seg = a
-      .slice(0, 6)
-      .map(function (x, i) {
-        var l = (x[1] / t) * C,
-          c =
-            '<circle r="' +
-            r +
-            '" cx="60" cy="60" fill="none" stroke="' +
-            cs[i] +
-            '" stroke-width="20" stroke-dasharray="' +
-            l +
-            " " +
-            (C - l) +
-            '" stroke-dashoffset="' +
-            -off +
-            '" transform="rotate(-90 60 60)"></circle>';
-        off += l;
-        return c;
-      })
-      .join("");
+  var mx = Math.max.apply(
+    null,
+    a.map(function (x) {
+      return x[1];
+    }),
+  );
   return (
-    '<div class="row" style="gap:16px"><svg width="120" height="120" viewBox="0 0 120 120">' +
-    seg +
-    '<text x="60" y="64" text-anchor="middle" font-size="14" font-weight="700" fill="#28332c">' +
-    money(t) +
-    "</text></svg><div>" +
     a
-      .slice(0, 6)
-      .map(function (x, i) {
+      .map(function (x) {
         return (
-          '<div class="mut"><span style="color:' +
-          cs[i] +
-          '">●</span> ' +
+          '<div class="hb"><div class="row sp"><span>' +
           esc(x[0]) +
-          " " +
+          '</span><span><b class="num">' +
+          money(x[1]) +
+          '</b> <span class="mut num">' +
           Math.round((x[1] / t) * 100) +
-          "%</div>"
+          '%</span></span></div><div class="bar" style="width:' +
+          Math.max(3, (x[1] / mx) * 100) +
+          '%"></div></div>'
         );
       })
       .join("") +
-    "</div></div>"
+    '<div class="mut">Total ' +
+    money(t) +
+    "</div>"
   );
 }
 // Where each sales dollar goes, as labeled bars (plain HTML so labels never overlap or get cut off).
@@ -2152,45 +2186,68 @@ function waterfall(rev, cogs, wst) {
       .join("") + '<div class="mut">Before labor, rent, and other costs.</div>'
   );
 }
-function lineChart(r, p) {
+// Sales and profit over time on one money axis that includes $0: solid 2px lines, a hairline grid, the
+// scale and dates printed, a legend in text colors, and every point's value on hover.
+function lineChart(r, p, t0, wd) {
   var W = 320,
-    H = 110,
+    H = 150,
+    L = 46,
+    R = 8,
+    T = 10,
+    B = 22,
     n = r.length,
-    mx = Math.max.apply(null, r.concat(p).concat([1])),
+    // The top of the scale rounds up to a clean 1, 2, 2.5 or 5 step, so its label reads at a glance.
+    nice = function (v) {
+      var e = Math.pow(10, Math.floor(Math.log10(v))),
+        f = [1, 2, 2.5, 5, 10].find(function (k) {
+          return k * e >= v;
+        });
+      return f * e;
+    },
+    mx = nice(Math.max.apply(null, r.concat(p).concat([1]))),
     mn = Math.min.apply(null, p.concat([0])),
     X = function (i) {
-      return n > 1 ? 8 + (i * (W - 16)) / (n - 1) : W / 2;
+      return n > 1 ? L + (i * (W - L - R)) / (n - 1) : (L + W - R) / 2;
     },
     Y = function (v) {
-      return 8 + (H - 16) * (1 - (v - mn) / (mx - mn || 1));
+      return T + (H - T - B) * (1 - (v - mn) / (mx - mn || 1));
     },
     pt = function (a) {
       return a
         .map(function (v, i) {
-          return X(i) + "," + Y(v);
+          return X(i).toFixed(1) + "," + Y(v).toFixed(1);
         })
         .join(" ");
-    };
+    },
+    day = function (t) {
+      return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    },
+    tick = function (v) {
+      return (
+        '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v).toFixed(1) + '" y2="' + Y(v).toFixed(1) +
+        '" stroke="#e6e9e3" stroke-width="1"></line><text x="' + (L - 6) + '" y="' + (Y(v) + 3).toFixed(1) +
+        '" text-anchor="end" font-size="10" fill="#68736b">' + money(v).replace(/.00$/, "") + "</text>"
+      );
+    },
+    hits = "";
+  for (var i = 0; i < n; i++)
+    hits +=
+      '<rect x="' + (X(i) - (W - L - R) / Math.max(1, n - 1) / 2).toFixed(1) + '" y="' + T + '" width="' +
+      ((W - L - R) / Math.max(1, n - 1)).toFixed(1) + '" height="' + (H - T - B) +
+      '" fill="transparent"><title>' + day(t0 + i * wd) + ": sales " + money(r[i]) + ", profit " + money(p[i]) +
+      "</title></rect>";
   return (
-    '<svg viewBox="0 0 ' +
-    W +
-    " " +
-    H +
-    '" width="100%"><polyline points="' +
-    X(0) +
-    "," +
-    Y(mn) +
-    " " +
-    pt(r) +
-    " " +
-    X(n - 1) +
-    "," +
-    Y(mn) +
-    '" fill="rgba(102,129,109,.16)" stroke="none"></polyline><polyline points="' +
-    pt(r) +
-    '" fill="none" stroke="#66816d" stroke-width="2.5"></polyline><polyline points="' +
-    pt(p) +
-    '" fill="none" stroke="#94723c" stroke-width="2" stroke-dasharray="4 3"></polyline></svg><div class="row mut" style="gap:14px"><span style="color:#66816d">━ Sales</span><span style="color:#94723c">╌ Profit after ingredients and waste</span></div>'
+    '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" role="img" aria-label="Sales and profit by day, ' +
+    day(t0) + " to " + day(t0 + (n - 1) * wd) + '">' +
+    tick(mx) + (mn < 0 ? tick(mn) : "") + tick(0) +
+    '<polyline points="' + pt(r) + '" fill="none" stroke="var(--c1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>' +
+    '<polyline points="' + pt(p) + '" fill="none" stroke="var(--c2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>' +
+    '<circle cx="' + X(n - 1) + '" cy="' + Y(r[n - 1]) + '" r="4" fill="var(--c1)" stroke="#fff" stroke-width="2"></circle>' +
+    '<circle cx="' + X(n - 1) + '" cy="' + Y(p[n - 1]) + '" r="4" fill="var(--c2)" stroke="#fff" stroke-width="2"></circle>' +
+    '<text x="' + L + '" y="' + (H - 6) + '" font-size="10" fill="#68736b">' + day(t0) + "</text>" +
+    '<text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end" font-size="10" fill="#68736b">' + day(t0 + (n - 1) * wd) + "</text>" +
+    hits +
+    '</svg><div class="legend"><span><i style="background:var(--c1)"></i>Sales</span><span><i style="background:var(--c2)"></i>Profit after ingredients and waste</span></div>'
   );
 }
 function scatter(ss, au, am) {
